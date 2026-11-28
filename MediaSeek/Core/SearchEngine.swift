@@ -814,6 +814,14 @@ final class SearchEngine {
                     // 预期:桥美女=bridge牌(a)∩美女SigLIP+尾线(b)≈几百;
                     // 猫沙发=cat牌∩sofa牌(a)=0(真值0);阳光海滩=beach牌(a)
                     // ∩阳光SigLIP(b)≈几十
+                    // 批163(用户拍板「固定为精确词」):「是不是多词短语」改问
+                    // QueryUnderstanding.isCompositeTranslation。旧判据看的是
+                    // english(for:) 结果里有没有空格,而同名多键名(汽车→car 与
+                    // automobile 两个标签键)每次启动可能拼成一个词、也可能拼成
+                    // 两个同义词,于是「人 汽车 火车 厨房 浴室 眼镜 耳机 蛋糕 面条」
+                    // 这 9 个词在精确词与 SigLIP 词之间随启动变(装机实测:语义:汽车
+                    // 海滩 = 4 张 / 93 张,只隔一次重启)。现在固定为精确词;其余词
+                    // (单词直译、真短语、复合词、词典未收词)判据与之前逐一相同
                     var preciseSets: [Set<String>] = []
                     var sigWords: [String] = []
                     var firstWordTop: Float = 0
@@ -823,7 +831,6 @@ final class SearchEngine {
                     var labelCount = 0
                     var namingCount = 0
                     for t in words {
-                        let en = QueryUnderstanding.english(for: t)
                         var h: Set<String> = []
                         labelCount = 0
                         namingCount = 0
@@ -847,7 +854,7 @@ final class SearchEngine {
                                     where among?.contains(r) ?? true { namingCount += h.insert(r).inserted ? 1 : 0 }
                             }
                         }
-                        if !isPlace, en?.contains(" ") != true {
+                        if !isPlace, !QueryUnderstanding.isCompositeTranslation(t) {
                             let lt = QueryUnderstanding.labelTokens(t)
                             if !lt.isEmpty {
                                 if imageKinds.contains(.photo), let rows = try? store.allPhotoLabels() {
@@ -879,7 +886,7 @@ final class SearchEngine {
                         }
                         if h.isEmpty {
                             sigWords.append(t)
-                            wordDiag.append("\(t)=SigLIP·\(en?.contains(" ") == true ? "R1拦" : "无命中")")
+                            wordDiag.append("\(t)=SigLIP·\(QueryUnderstanding.isCompositeTranslation(t) ? "R1拦" : "无命中")")
                         } else {
                             // 批122(用户拍板):已精确词补 SigLIP 词级精选——牌覆盖
                             // 极低的词(猫牌2,273 重建后仍 2:猫娃娃/猫妆/人怀猫

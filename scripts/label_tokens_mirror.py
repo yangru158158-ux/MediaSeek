@@ -126,6 +126,24 @@ def is_dictionary_unknown(term):
     return kind == "no"
 
 
+def is_composite_translation(term):
+    """批163:R1 判据(QueryUnderstanding.isCompositeTranslation 同构)——语义:多词里
+    「词典直译是不是多词短语」。结果里每个词都是该中文名自己的标签键 → 同义并列,
+    不算多词短语;其余与旧判据(english_for 结果里有没有空格)逐一相同。镜像的
+    EN_FROM_ZH 是确定的(base 先),复现不了随启动的两词态,那条靠 Swift 测试与
+    本机多启动探针。"""
+    en = english_for(term)
+    if en is None:
+        return False
+    words = en.lower().split(" ")
+    if len(words) < 2:
+        return False
+    keys = EN_KEYS_FROM_ZH.get(term)
+    if keys is not None and all(w in keys for w in words):
+        return False
+    return True
+
+
 def expanded(tokens):
     out = set(tokens)
     for t in tokens:
@@ -566,5 +584,25 @@ expect("cake_regular" not in birthday_cake,
        "嵌套只留最长:「生日蛋糕」里的「蛋糕」不单独捐,不带入 cake_regular")
 multi_names = sorted(cn for cn, keys in EN_KEYS_FROM_ZH.items() if len(keys) >= 2)
 print(f"反查全集: {len(EN_KEYS_FROM_ZH)} 个中文名,其中多键 {len(multi_names)} 个")
+
+# 批163(用户拍板「固定为精确词」):R1 判据不再随启动变。旧判据看 english_for 结果里
+# 有没有空格,同名多键名(汽车→car / automobile)每次启动可能拼成一个词、也可能拼成
+# 两个同义词,9 个词于是在精确词与 SigLIP 词之间随启动变(装机实测:语义:汽车 海滩
+# = 4 / 93 张)。新判据:结果里每个词都是该中文名自己的标签键 → 不算多词短语
+expect(all(not is_composite_translation(t) for t in
+           ["人", "厨房", "汽车", "浴室", "火车", "眼镜", "耳机", "蛋糕", "面条"]),
+       "同名多键名不算多词短语(9 个词的精确词资格不再随启动变)")
+composite_multi = [cn for cn in multi_names if is_composite_translation(cn)]
+expect(composite_multi == ["手机"],
+       f"全部同名多键名里只有「手机」算多词短语(短语词典另捐一个非标签键 smartphone):{composite_multi}")
+expect(is_composite_translation("美女") and is_composite_translation("跑车")
+       and not is_composite_translation("桥") and not is_composite_translation("猫")
+       and not is_composite_translation("海滩") and not is_composite_translation("阳光"),
+       "真短语仍算多词短语;单词直译与词典未收词不算")
+r1_terms = set(ZH.keys()) | set(ZH.values()) | {z for z, _ in DICTIONARY} | {e for _, e in DICTIONARY}
+r1_mismatch = [t for t in sorted(r1_terms) if len(EN_KEYS_FROM_ZH.get(t, [])) < 2
+               and is_composite_translation(t) != (" " in (english_for(t) or ""))]
+expect(not r1_mismatch and len(r1_terms) > 3000,
+       f"R1 新判据与旧判据逐一相同(同名多键名以外的 {len(r1_terms)} 个词;不符:{r1_mismatch[:10]})")
 
 print("PASS: 镜像全绿(词典", len(DICTIONARY), "条/标签", len(ZH), "词/泛化", len(GENERIC), "个)")

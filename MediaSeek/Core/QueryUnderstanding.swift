@@ -158,6 +158,32 @@ enum QueryUnderstanding {
         return out.isEmpty ? nil : out.joined(separator: " ")
     }
 
+    /// 批163(用户拍板「固定为精确词」):语义:多词里 R1 的判据——词典直译是不是
+    /// 「多词短语」(是 → 没有精确资格,交给 SigLIP,见 SearchEngine 交集块)。
+    /// 此前的判据是 english(for:) 的结果里有没有空格。同一个中文名对应多个英文
+    /// 键时(全表 25 个),两本词典各捐一个键,经 english(for:) 用空格拼成一串:
+    /// 短语词典写「汽车 → car」,标签词典有 car / automobile 两个键,单值反查表
+    /// 每次启动留下哪个不一定——english(for:) 于是有时是 car、有时是
+    /// car automobile,「汽车」在语义:多词里这次启动算精确词、下次被 R1 拦下
+    /// (装机实测:语义:汽车 海滩 = 4 张 / 93 张,只隔一次重启)。
+    /// 同名多键是同义词,不是多词短语:结果里的每个词都是这个中文名自己的标签键
+    /// → 不算多词短语。其余与旧判据逐一相同(穷举断言在 query_understanding_test):
+    /// 词典未收(nil)→ false;单词直译 → false;真短语(美女→beautiful woman)与
+    /// 多个原子拼成的复合词(屏幕截图→screen screenshot)→ true。
+    /// 「手机」例外照旧:短语词典另捐一个不是标签键的 smartphone → 仍算多词短语
+    /// (此前每次启动都是,不是本次要改的)。短语词典自己写成多词条目的同义并列
+    /// (男性→man male)也照旧 true——固定不随机,不在本次范围
+    static func isCompositeTranslation(_ term: String) -> Bool {
+        guard let en = english(for: term) else { return false }
+        let words = en.lowercased().split(separator: " ").map(String.init)
+        guard words.count >= 2 else { return false }
+        if let keys = LabelZh.englishKeysFromZh[term],
+           words.allSatisfy({ keys.contains($0) }) {
+            return false
+        }
+        return true
+    }
+
     /// 专名判定(第六十二批,211 用户实测:华研机器人裸搜仍出 96 张「语义」
     /// 命中——第六十批只管住了碎片捐赠,整词原文兜底还是把词交给了 SigLIP
     /// 多语言,行业相关截图的噪声带分数(≥第三档地板)整批捞进结果)。

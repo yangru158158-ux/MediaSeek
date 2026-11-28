@@ -552,14 +552,50 @@ enum QueryUnderstandingTest {
         expect(!birthdayCake.contains("cake_regular"),
                "嵌套只留最长:「生日蛋糕」里的「蛋糕」不单独捐,不带入 cake_regular")
 
-        // 断言数口径:全文 expect 调用 135 项(另含 1 行函数定义,批94 增 5 批98 增 3
+        // —— 批163(用户拍板「固定为精确词」):R1 判据不再随启动变 ——
+        // 语义:多词里「词典直译是不是多词短语」决定一个词有没有精确资格。旧判据
+        // 看 english(for:) 的结果里有没有空格;同名多键名(全表 25 个)的英文有时是
+        // 一个键、有时是两个同义词拼成(单值反查表先到先得,随启动变),于是 9 个词
+        // 在精确词与 SigLIP 词之间随启动变(本机探针同一份源码连跑 10 次:人 厨房
+        // 汽车 浴室 火车 眼镜 耳机 蛋糕 面条;装机实测 语义:汽车 海滩 = 4 / 93 张)。
+        // 新判据 isCompositeTranslation:结果里每个词都是该中文名自己的标签键 →
+        // 同义并列,不算多词短语
+        let flippers = ["人", "厨房", "汽车", "浴室", "火车", "眼镜", "耳机", "蛋糕", "面条"]
+        expect(flippers.allSatisfy { !QueryUnderstanding.isCompositeTranslation($0) },
+               "同名多键名不算多词短语(9 个词的精确词资格不再随启动变):\(flippers)")
+        let multiKeyNames = LabelZh.englishKeysFromZh.filter { $0.value.count >= 2 }.map(\.key).sorted()
+        let compositeMulti = multiKeyNames.filter { QueryUnderstanding.isCompositeTranslation($0) }
+        expect(compositeMulti == ["手机"],
+               "全部 \(multiKeyNames.count) 个同名多键名里只有「手机」算多词短语(短语词典另捐一个非标签键 smartphone,此前每次启动都是如此;算作多词短语的: \(compositeMulti))")
+        expect(QueryUnderstanding.isCompositeTranslation("美女") && QueryUnderstanding.isCompositeTranslation("跑车")
+               && !QueryUnderstanding.isCompositeTranslation("桥") && !QueryUnderstanding.isCompositeTranslation("猫")
+               && !QueryUnderstanding.isCompositeTranslation("海滩") && !QueryUnderstanding.isCompositeTranslation("阳光"),
+               "真短语(美女→beautiful woman、跑车→sports car)仍算多词短语;单词直译(桥、猫、海滩)与词典未收词(阳光)不算")
+        // 穷举:同名多键名以外的全部词,新判据与旧判据逐一相同(任何一次启动下都成立)
+        var r1Terms = Set<String>()
+        for (en, cn) in LabelZh.zh { r1Terms.insert(en); r1Terms.insert(cn) }
+        for (zh, en) in QueryUnderstanding.dictionary { r1Terms.insert(zh); r1Terms.insert(en) }
+        var r1Mismatch: [String] = []
+        var r1Checked = 0
+        for t in r1Terms where (LabelZh.englishKeysFromZh[t]?.count ?? 0) < 2 {
+            r1Checked += 1
+            if QueryUnderstanding.isCompositeTranslation(t) != (QueryUnderstanding.english(for: t)?.contains(" ") == true) {
+                r1Mismatch.append(t)
+            }
+        }
+        expect(r1Mismatch.isEmpty && r1Checked > 3000,
+               "R1 新判据与旧判据逐一相同(同名多键名以外的 \(r1Checked) 个词;不符: \(r1Mismatch))")
+
+        // 断言数口径:全文 expect 调用 139 项(另含 1 行函数定义,批94 增 5 批98 增 3
         // 批134 增 1 批142 增 15:匹配级穷举 1 + 整键/守卫/桥接/同名多键单元面 14;
         // 批142 二修增 4:短语里的多键名 2 + 盖不满/嵌套守卫 2;
         // 批143 净增 6:批134 护栏那条改写为 3 条(词表内的键不拆片段),另增
         // 全量复合键 3 条(自身命中/片段不注入/命中词与计数一致)+ balloon_hotair 1 条;
         // 批143二修增 6(词条同解):同解单元面 5 条 + 全量词条同解穷举 1 条;
         // 批143三修增 2(验收 medium×2):多词不丢同形片段 1 + 两两组合穷举 1;
-        // 批145 增 6(概念词截图抑制):适用性 1 + 截图牌判定 1 + 剔除判定 2 + 正反词表 2)
-        print("PASS: 查询理解 135 项确定性回归断言全部通过(含全量标签词典 \(LabelZh.zh.count) 词的词集穷尽与匹配级穷尽)")
+        // 批145 增 6(概念词截图抑制):适用性 1 + 截图牌判定 1 + 剔除判定 2 + 正反词表 2;
+        // 批163 增 4(R1 判据,同名多键名的精确词资格不再随启动变):9 个词 1 +
+        //   全部同名多键名 1 + 真短语/单词直译/未收词 1 + 新旧判据穷举 1)
+        print("PASS: 查询理解 139 项确定性回归断言全部通过(含全量标签词典 \(LabelZh.zh.count) 词的词集穷尽与匹配级穷尽)")
     }
 }
