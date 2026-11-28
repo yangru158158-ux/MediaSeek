@@ -130,6 +130,24 @@
 5. **加载期间搜过的词要补搜(批158)**:模型没就绪时跑的搜索只有标签 / 文字结果,
    SearchView 记一笔,文本塔就绪时自动补搜(结果内搜索 / 搜索框已改写时不补)。
    横幅文案说「画面匹配稍后自动接上」,靠这条兑现——改文案时对一下有没有人做这件事。
+6. **`@MainActor` 类里的 async 函数,await 之间全是主线程**(批164,用户:「第一次
+   启动切到资料页都会卡一会才进入资料页」)。`IndexingCoordinator` 整个类是
+   `@MainActor`,它的 `run()` → `syncImportedFiles()` → `syncPhotoLibrary()` 开头
+   一段没有一处让出:十来次 `store.*`(全是 `dbQueue.sync`,主线程同步等)+ 两次
+   同步访问系统相册 + 把相册一万多个资产 `enumerateObjects` 逐个比对。diag 里
+   「startRun → 第一条相位」16 次启动 0.4~1.1 秒,这段时间界面冻住(此刻点任何
+   页签都要等它)。批164 改法:这段原文搬成 `nonisolated static func
+   planLibrarySync`(只碰 VectorStore / PhotoLibraryService / UserDefaults,主线程
+   的值由调用方读好传参),实例方法用 `Task.detached` 跑它、拿回 `LibrarySyncPlan`;
+   它调到的 `recentlyDeletedIDs` 加 `nonisolated`。**判法**:同一个主线程方法里
+   两条 diag 日志之间若没有真正的挂起点,间隔就是主线程被占的时间(`DiagLog.event`
+   的时间戳在调用线程当场取)。**往同步开头 / 各相位之间加数据库查询或 PhotoKit
+   同步调用前,先问它跑在哪个线程。**还留在主线程上的同类:`startRun(full: true)` 的
+   `markAllPhotosForEnrichment`、快扫段的 `refKeysWithClipVectors`(只有新照片时
+   才跑)、`syncSpeechTranscripts` 开头、`LibraryView.refresh()` 的三条轻查询与
+   body 里的 `indexedPhotoCount`。验证手法:同形探针(工作区 scratch
+   `probe164\conc\main.swift`——`@MainActor` 类 + nonisolated static + 嵌套结构体 +
+   `Task.detached` 返回 Result;主线程计时器在准备期间照跳)。
 
 ## D. 并发与回调
 
@@ -313,3 +331,14 @@
    词集类(`labelTokens`)不受影响:它是集合,批142 起已把全部键补全。另一个
    易错点:对用户讲「某个问题存在」之前先这样实测——这次候选里抄来的「25 个词
    的画面结果随启动变」就是实测后不成立(问图片模型用的是中文原文)。
+11. **概念词截图抑制有三处调用点,新路径要自己对一遍**(批164):单字阶梯(约
+   L1240)、不带前缀的整句路径(约 L1664)、语义:多词里精确词的「精选」(批164
+   补的——此前只有前两处)。先例:3 (23) 装机搜「语义:厨房 猫」,唯一的结果是一张
+   订酒店的截图——SigLIP2 会读图里的照片和字,房源类截图对「厨房」「猫」都拿到
+   接近最高分的分数,两个词的精选都进了,交集里成了「同时满足」的假命中。
+   **精选补进来的照片和 SigLIP 命中是一回事,别只给后者接抑制。**还没接的一处:
+   语义:多词里 SigLIP 词那一侧(主筛,地板 0.08×gate)。抑制只拦得住 Vision 认成
+   截图的(牌上同时有 document 与 screenshot);无牌的截图按「无牌的命中不动」保留
+   ——那张房源截图有没有牌不知道,若装上后它还在,下一步是接相对分(批153)。
+   交集 ≤8 张时 diag 多一行「交集证据[词] …」:每张对各词是「牌」(硬证据)还是
+   「精」(只靠精选),带分数和牌面,装机核对假命中靠它。

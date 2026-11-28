@@ -446,6 +446,28 @@ enum QueryUnderstandingTest {
             }
         }
         expect(wronglyExcluded.isEmpty, "截图抑制适用的实物/场景词:(漏适用: \(wronglyExcluded))")
+        // 批164(3 (23) 装机:语义:厨房 猫 唯一的结果是一张订酒店的截图——相册里没有厨房
+        // 里的猫):「语义:」多词里精确词的「精选」也接这条抑制(此前只有单字阶梯与不带
+        // 前缀的整句路径接了)。厨房 / 猫 / 汽车都是可抑制的概念词;一张 document+screenshot
+        // 牌、分数 0.144 的图,对厨房和猫都该被剔除(它两个词的精选都进了);牌上带
+        // kitchen / cat 的不剔;无牌的不剔(「无牌的命中不动」,这是既定取舍)
+        let kitchenTokens = QueryUnderstanding.labelTokens("厨房")
+        let catTokens = QueryUnderstanding.labelTokens("猫")
+        let strongLine: Float = 0.25 * 0.87   // 语义: 前缀的一档线
+        expect(QueryUnderstanding.conceptScreenshotSuppressible(kitchenTokens, query: "厨房")
+               && QueryUnderstanding.conceptScreenshotSuppressible(catTokens, query: "猫")
+               && QueryUnderstanding.conceptScreenshotSuppressible(QueryUnderstanding.labelTokens("汽车"), query: "汽车")
+               && QueryUnderstanding.shouldSuppressScreenshotHit(kitchenTokens, plate: "document,screenshot,text",
+                                                              score: 0.144, strongLine: strongLine)
+               && QueryUnderstanding.shouldSuppressScreenshotHit(catTokens, plate: "document,screenshot,text",
+                                                              score: 0.144, strongLine: strongLine)
+               && !QueryUnderstanding.shouldSuppressScreenshotHit(kitchenTokens, plate: "document,screenshot,kitchen",
+                                                                score: 0.144, strongLine: strongLine)
+               && !QueryUnderstanding.shouldSuppressScreenshotHit(catTokens, plate: "document,screenshot,cat",
+                                                                score: 0.144, strongLine: strongLine)
+               && !QueryUnderstanding.shouldSuppressScreenshotHit(kitchenTokens, plate: nil,
+                                                                score: 0.144, strongLine: strongLine),
+               "语义:精选接截图抑制:厨房 / 猫 / 汽车适用; 房源类截图(document+screenshot)对厨房、猫都剔除; 牌上有 kitchen / cat 的不剔; 无牌的不剔")
 
         // —— 全量标签词典回归(第四十七批):词典里每一个词都必须能工作 ——
         // 不是逐词救火:全部标签词(≈1566)做两个方向的穷尽断言——
@@ -586,7 +608,7 @@ enum QueryUnderstandingTest {
         expect(r1Mismatch.isEmpty && r1Checked > 3000,
                "R1 新判据与旧判据逐一相同(同名多键名以外的 \(r1Checked) 个词;不符: \(r1Mismatch))")
 
-        // 断言数口径:全文 expect 调用 139 项(另含 1 行函数定义,批94 增 5 批98 增 3
+        // 断言数口径:全文 expect 调用 140 项(另含 1 行函数定义,批94 增 5 批98 增 3
         // 批134 增 1 批142 增 15:匹配级穷举 1 + 整键/守卫/桥接/同名多键单元面 14;
         // 批142 二修增 4:短语里的多键名 2 + 盖不满/嵌套守卫 2;
         // 批143 净增 6:批134 护栏那条改写为 3 条(词表内的键不拆片段),另增
@@ -595,7 +617,8 @@ enum QueryUnderstandingTest {
         // 批143三修增 2(验收 medium×2):多词不丢同形片段 1 + 两两组合穷举 1;
         // 批145 增 6(概念词截图抑制):适用性 1 + 截图牌判定 1 + 剔除判定 2 + 正反词表 2;
         // 批163 增 4(R1 判据,同名多键名的精确词资格不再随启动变):9 个词 1 +
-        //   全部同名多键名 1 + 真短语/单词直译/未收词 1 + 新旧判据穷举 1)
-        print("PASS: 查询理解 139 项确定性回归断言全部通过(含全量标签词典 \(LabelZh.zh.count) 词的词集穷尽与匹配级穷尽)")
+        //   全部同名多键名 1 + 真短语/单词直译/未收词 1 + 新旧判据穷举 1);
+        // 批164 增 1(语义:多词里「精选」接截图抑制:厨房 / 猫 / 汽车的适用与剔除 1)
+        print("PASS: 查询理解 140 项确定性回归断言全部通过(含全量标签词典 \(LabelZh.zh.count) 词的词集穷尽与匹配级穷尽)")
     }
 }

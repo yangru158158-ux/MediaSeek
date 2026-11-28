@@ -521,6 +521,19 @@ expect(not _wrongly_applicable,
 _wrongly_excluded = [q for q in ["无人机", "热气球", "气球", "小猫", "小狗", "汽车", "蛋糕", "海滩", "热狗"]
                      if not concept_screenshot_suppressible(label_tokens(q), q)]
 expect(not _wrongly_excluded, f"截图抑制适用的实物/场景词:(漏适用: {_wrongly_excluded})")
+# 批164(3 (23) 装机:语义:厨房 猫 唯一的结果是一张订酒店的截图):「语义:」多词里精确词的
+# 「精选」也接这条抑制——厨房 / 猫 / 汽车适用;房源类截图(document+screenshot)对厨房、猫都
+# 剔除;牌上有 kitchen / cat 的不剔;无牌的不剔(「无牌的命中不动」)
+_kitchen, _cat = label_tokens("厨房"), label_tokens("猫")
+_strong_line = 0.25 * 0.87
+expect(concept_screenshot_suppressible(_kitchen, "厨房") and concept_screenshot_suppressible(_cat, "猫")
+       and concept_screenshot_suppressible(label_tokens("汽车"), "汽车")
+       and should_suppress_screenshot_hit(_kitchen, "document,screenshot,text", 0.144, _strong_line)
+       and should_suppress_screenshot_hit(_cat, "document,screenshot,text", 0.144, _strong_line)
+       and not should_suppress_screenshot_hit(_kitchen, "document,screenshot,kitchen", 0.144, _strong_line)
+       and not should_suppress_screenshot_hit(_cat, "document,screenshot,cat", 0.144, _strong_line)
+       and not should_suppress_screenshot_hit(_kitchen, None, 0.144, _strong_line),
+       "语义:精选接截图抑制:厨房 / 猫 / 汽车适用;房源类截图对厨房、猫都剔除;牌上有 kitchen / cat 的不剔;无牌的不剔")
 
 # ---- 批142:标签通道匹配级穷举 + 单元面(与 Swift 断言同集) ----
 # 第四十七批的两条穷举只断言「词集里有这个词」;牌能不能匹配上是另一段逻辑

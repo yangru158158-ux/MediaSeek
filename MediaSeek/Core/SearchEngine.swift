@@ -825,6 +825,12 @@ final class SearchEngine {
                     var preciseSets: [Set<String>] = []
                     var sigWords: [String] = []
                     var firstWordTop: Float = 0
+                    // 批164:每个精确词在补精选【之前】的硬证据集(牌 / 命名 / GPS)与词序,
+                    // 交集证据日志用;platesByRef 是照片标签牌一览,一次搜索里按需读一次
+                    // (精选做截图抑制、证据日志都查它)
+                    var hardSets: [Set<String>] = []
+                    var hardWords: [String] = []
+                    var platesByRef: [String: String]? = nil
                     // 批116仪器:逐词类型+命中数(用户要求:词是什么类型、
                     // 中间过程各命中几个、最后交集几个——中间过程透明化)
                     var wordDiag: [String] = []
@@ -888,6 +894,8 @@ final class SearchEngine {
                             sigWords.append(t)
                             wordDiag.append("\(t)=SigLIP·\(QueryUnderstanding.isCompositeTranslation(t) ? "R1拦" : "无命中")")
                         } else {
+                            hardSets.append(h)
+                            hardWords.append(t)
                             // 批122(用户拍板):已精确词补 SigLIP 词级精选——牌覆盖
                             // 极低的词(猫牌2,273 重建后仍 2:猫娃娃/猫妆/人怀猫
                             // Vision 置信度<0.3 不发牌,名额扩容治不了)的真值通道,
@@ -896,6 +904,20 @@ final class SearchEngine {
                             // 不单独抬词——批118 OCR 教训:无牌词并入会形态翻转
                             // (阳光沙滩 a∩b→全精确交集,数量骤变)
                             var refineCount = 0
+                            // 批164(用户:3 (23) 装机搜 语义:厨房 猫,唯一的结果是一张订酒店
+                            // 的截图——相册里并没有厨房里的猫):精选接截图抑制,与单字阶梯、
+                            // 不带前缀的整句路径同一条规则(shouldSuppressScreenshotHit):
+                            // Vision 把这张图认成了截图、牌上又没有这个概念、分数不到一档
+                            // 线 → 不并入精选。SigLIP2 会读图里的照片和字,房源 / 文章类
+                            // 截图对「厨房」「汽车」这类概念词能拿到接近真照片的分数,两个
+                            // 词的精选都进了,交集里就成了「同时满足」的假命中。此前全 App
+                            // 只有另两处接了这道抑制,这里漏着
+                            var refineSuppressed = 0
+                            let wordTokens = QueryUnderstanding.labelTokens(t)
+                            let suppressScreenshots = QueryUnderstanding.conceptScreenshotSuppressible(wordTokens, query: t)
+                            if suppressScreenshots, platesByRef == nil {
+                                platesByRef = Self.plateMap(store)
+                            }
                             if let qw = try? siglip.embedQuery(
                                 Self.siglipQuery(t, nativeZh: nativeZh)) {
                                 let exempt = QueryUnderstanding.floorExemptWords.contains(t)
@@ -905,14 +927,23 @@ final class SearchEngine {
                                     limit: topK, minScore: exempt ? 0.04 : 0.08 * gate, among: among))
                                 let wb = wh.first?.score ?? 0
                                 let line = wb >= 0.13 * gate ? wb * 0.85 : wb * 0.95
+                                let refineStrongLine: Float = 0.25 * gate   // 语义: 前缀的一档线
                                 for hh in wh where hh.score >= line {
+                                    if suppressScreenshots,
+                                       QueryUnderstanding.shouldSuppressScreenshotHit(
+                                        wordTokens, plate: platesByRef?[hh.refKey] ?? nil,
+                                        score: hh.score, strongLine: refineStrongLine) {
+                                        refineSuppressed += 1
+                                        continue
+                                    }
                                     refineCount += h.insert(hh.refKey).inserted ? 1 : 0
                                 }
                             }
+                            let suppressedNote = refineSuppressed > 0 ? "(剔截图\(refineSuppressed))" : ""
                             preciseSets.append(h)
                             wordDiag.append(isPlace
-                                ? "\(t)=精确·地名∪名\(namingCount)∪精\(refineCount):\(h.count)"
-                                : "\(t)=精确·牌\(labelCount)∪名\(namingCount)∪精\(refineCount):\(h.count)")
+                                ? "\(t)=精确·地名∪名\(namingCount)∪精\(refineCount)\(suppressedNote):\(h.count)"
+                                : "\(t)=精确·牌\(labelCount)∪名\(namingCount)∪精\(refineCount)\(suppressedNote):\(h.count)")
                         }
                     }
                     // a 的词间运算按形态分流(用户定规):
@@ -982,6 +1013,24 @@ final class SearchEngine {
                             for s in scored {
                                 sigMin[s.refKey] = min(sigMin[s.refKey] ?? .greatestFiniteMagnitude, s.score)
                             }
+                        }
+                    }
+                    // 批164 仪器:有精确词参与、交集很小(≤8 张)时,列出每张是怎么进来的
+                    // ——各精确词是有硬证据(牌 / 命名 / GPS,记「牌」)还是只靠精选(记「精」),
+                    // SigLIP 词记「图」——连同它的分数和牌面。「同时满足」的成员本该有硬
+                    // 证据;装机核对假命中(如 房源截图)靠这一行。交集大时不记(防刷日志)
+                    if aKeys != nil, !result.isEmpty, result.count <= 8 {
+                        if platesByRef == nil { platesByRef = Self.plateMap(store) }
+                        let plates = platesByRef ?? [:]
+                        for ref in result.sorted(by: { (sigMin[$0] ?? 0) > (sigMin[$1] ?? 0) }) {
+                            var parts: [String] = []
+                            for (i, w) in hardWords.enumerated() {
+                                parts.append("\(w)=" + (hardSets[i].contains(ref) ? "牌" : "精"))
+                            }
+                            for w in sigWords { parts.append("\(w)=图") }
+                            IndexingCoordinator.DiagLog.shared.event(
+                                "交集证据[\(query)] \(ref.prefix(8)) \(parts.joined(separator: " ")) "
+                                + "分=\(sigMin[ref] ?? 0) 牌=\((plates[ref] ?? "").prefix(70))")
                         }
                     }
                     hits = result.map { ref -> SearchHit in
@@ -2025,6 +2074,16 @@ final class SearchEngine {
             return QueryUnderstanding.nativeSiglipQuery(concept)
         }
         return concept
+    }
+
+    /// 照片标签牌一览(refKey → 牌面)。语义:多词交集块里「精选」做截图抑制、交集证据
+    /// 日志都查它;一次搜索里按需读一次(全表读,一万多行量级,只在交集路径上用)
+    private static func plateMap(_ store: VectorStore) -> [String: String] {
+        var plates: [String: String] = [:]
+        for r in (try? store.allPhotoLabels()) ?? [] where plates[r.refKey] == nil {
+            plates[r.refKey] = r.title
+        }
+        return plates
     }
 
     /// 逐词语义通道不跑 SigLIP 的两类词(入参须已繁→简归一,与 semanticHits 同):

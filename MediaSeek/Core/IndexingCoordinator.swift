@@ -330,7 +330,9 @@ final class IndexingCoordinator: ObservableObject {
         case .photos: return "正在索引照片 · \(indexConcurrency)路" + (stageNote.isEmpty ? "" : " · \(stageNote)")
         case .videos: return "正在索引视频 · 2路" + (stageNote.isEmpty ? "" : " · \(stageNote)")
         case .faces: return "正在补人脸数据 · 2路" + (stageNote.isEmpty ? "" : " · \(stageNote)")
-        case .files: return "正在索引文件"
+        // 批164:同步开头的准备工作挪到后台后,这段(≤1 秒)界面真的渲染得出来了,
+        // 带上阶段备注(「正在索引文件 · 正在核对相册」),别说成只在索引文件
+        case .files: return "正在索引文件" + (stageNote.isEmpty ? "" : " · \(stageNote)")
         case .speech: return "正在转写视频语音"
         case .done: return "索引完成"
         case .failed(let m): return "失败:\(m)"
@@ -488,7 +490,22 @@ final class IndexingCoordinator: ObservableObject {
 
     // MARK: - 相册
 
-    private func syncPhotoLibrary(forceAll: Bool = false, errors: FirstErrorBox) async throws {
+    /// 同步开头的准备结果(批164:后台线程算好,交回主线程)
+    struct LibrarySyncPlan {
+        let newPhotos: [PHAsset]
+        let newVideos: [PHAsset]
+        let faceBackfill: [PHAsset]
+    }
+
+    /// 同步开头的准备工作(批164 起在后台线程里跑):换模型检测、算出哪些照片 / 视频
+    /// 要处理(已索引的跳过,各路自愈把缺数据的放回待处理)、人脸补全名单、枚举相册、
+    /// 清掉已删除资产的旧行。只碰数据库(VectorStore 内部串行队列,任意线程可调)、
+    /// 系统相册与 UserDefaults,不碰主线程状态——主线程的值(videoFrames、有没有
+    /// 人脸模型)由调用方读好传进来
+    nonisolated private static func planLibrarySync(
+        store: VectorStore, photo: PhotoLibraryService,
+        forceAll: Bool, hasFaceEmbedder: Bool, videoFrames: Int
+    ) throws -> LibrarySyncPlan {
         let fetch = photo.fetchAllAssets()
         if forceAll {
             // 全量重建 = 给失败黑名单一次重试机会(iCloud 重新下载/网络恢复后)
@@ -532,7 +549,7 @@ final class IndexingCoordinator: ObservableObject {
             if let cfg = UserDefaults.standard.dictionary(forKey: "vidFrameCfg") as? [String: Int],
                let stats = try? store.videoFrameStats(), stats.videos > 0 {
                 for key in stats.perVideo.keys {
-                    if let used = cfg[key], used != videoFramesPerVideo { known.remove(key) }
+                    if let used = cfg[key], used != videoFrames { known.remove(key) }
                 }
             }
             // 帧OCR自愈:有帧向量但缺 OCR 行的视频原位重处理一次
@@ -557,8 +574,7 @@ final class IndexingCoordinator: ObservableObject {
         // 人脸补全:已索引但未做过人脸处理的照片(装上人脸模型后的一次性回填)。
         // 走轻量管线(只检测+嵌入,不重跑 SigLIP/OCR/标签),可中断可续;
         // 人脸模型未装时跳过——face_done 不记账,装上后下一轮同步自动开始补
-        let faceEmbedder = models.face
-        let missingFaces: Set<String> = (!forceAll && faceEmbedder != nil)
+        let missingFaces: Set<String> = (!forceAll && hasFaceEmbedder)
             ? try store.photoRefKeysMissingFaces() : []
 
         let recentlyDeleted = Self.recentlyDeletedIDs()
@@ -595,6 +611,42 @@ final class IndexingCoordinator: ObservableObject {
             }
         }
         try store.removeRefs(kinds: [.photo, .photoLabel, .userTag, .videoFrame, .videoFrameLabel, .face], notIn: libIDs)
+        return LibrarySyncPlan(newPhotos: newPhotos, newVideos: newVideos, faceBackfill: faceBackfill)
+    }
+
+    private func syncPhotoLibrary(forceAll: Bool = false, errors: FirstErrorBox) async throws {
+        // 批164(用户:「这几个版本,第一次启动切到资料页都会卡一会才进入资料页」):
+        // 同步开头的准备工作(上面那个函数)原先整段在主线程上同步跑——
+        // IndexingCoordinator 是 @MainActor,await 之间全是主线程;十来次数据库
+        // 查询(主线程同步等串行队列)+ 两次同步访问系统相册 + 把相册里一万多个资产
+        // 逐个枚举做比对。diag 实测 16 次启动「startRun → 第一条相位」0.4~1.1 秒,
+        // 这段里界面是冻住的,此刻点任何页签都要等它结束(资料库页自己的查询很轻,
+        // 只扫索引)。现在挪到后台线程,主线程只收结果,准备期间界面照常响应。
+        // 准备这段不做取消检查——清旧行那一步做完才算一轮完整准备,与此前「这段
+        // 不可中断」等价;取消(停止 / 切后台暂停)在它回来之后立即生效
+        let faceEmbedder = models.face
+        let planStore = self.store
+        let planPhoto = self.photo
+        let hasFaceEmbedder = faceEmbedder != nil
+        let videoFrames = videoFramesPerVideo
+        let started = Date()
+        stageNote = "正在核对相册"
+        let outcome = await Task.detached(priority: .userInitiated) { () -> Result<LibrarySyncPlan, Error> in
+            do {
+                return .success(try Self.planLibrarySync(
+                    store: planStore, photo: planPhoto, forceAll: forceAll,
+                    hasFaceEmbedder: hasFaceEmbedder, videoFrames: videoFrames))
+            } catch {
+                return .failure(error)
+            }
+        }.value
+        stageNote = ""
+        let plan = try outcome.get()
+        DiagLog.shared.event(String(format: "同步准备 %.0fms(后台线程)", Date().timeIntervalSince(started) * 1000))
+        try Task.checkCancellation()
+        let newPhotos = plan.newPhotos
+        let newVideos = plan.newVideos
+        let faceBackfill = plan.faceBackfill
 
         total += newPhotos.count + newVideos.count + faceBackfill.count
         // 批158:图像塔按需加载——真有新照片 / 视频要嵌时才挂上(2GB,冷启动「打开模型」
@@ -997,7 +1049,8 @@ final class IndexingCoordinator: ObservableObject {
     /// 「最近删除」智能相册的资产 ID。系统未公开对应枚举,
     /// 通行做法:按智能相册 subtype 原始值 1000000201 识别(中英文标题兜底);
     /// 若系统未暴露该相册,返回空集,行为退化为不过滤。
-    private static func recentlyDeletedIDs() -> Set<String> {
+    /// 批164:nonisolated——同步开头的准备工作在后台线程里跑,要调它
+    nonisolated private static func recentlyDeletedIDs() -> Set<String> {
         var ids = Set<String>()
         let cols = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .any, options: nil)
         cols.enumerateObjects { col, _, _ in
