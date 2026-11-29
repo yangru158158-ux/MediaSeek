@@ -15,6 +15,10 @@ on:
       - "scripts/sim_photo_tiles_test.py"
       - "MediaSeek/Core/SiglipWordGate.swift"
       - "scripts/siglip_word_gate_test.swift"
+      - "MediaSeek/Core/AppSelfText.swift"
+      - "scripts/app_self_text_test.swift"
+      - "scripts/sim_app_self_test.py"
+      - "MediaSeek/Core/VectorStore.swift"
       - ".github/workflows/query_test.yml"
   push:
     branches: [main]
@@ -27,6 +31,10 @@ on:
       - "scripts/sim_photo_tiles_test.py"
       - "MediaSeek/Core/SiglipWordGate.swift"
       - "scripts/siglip_word_gate_test.swift"
+      - "MediaSeek/Core/AppSelfText.swift"
+      - "scripts/app_self_text_test.swift"
+      - "scripts/sim_app_self_test.py"
+      - "MediaSeek/Core/VectorStore.swift"
       - ".github/workflows/query_test.yml"
 
 jobs:
@@ -68,3 +76,15 @@ jobs:
           swiftc -O MediaSeek/Core/SiglipWordGate.swift \
             scripts/siglip_word_gate_test.swift -o /tmp/wordgate
           /tmp/wordgate
+
+      # 批173(App 自己的截图不进画面通道):判定 AppSelfText 只依赖 Foundation;存储层的 SQL 与跳过规则
+      # 用 Python sqlite3 同构模拟——结果页截图认得出、语音转写里提到不算、录屏算、文件不算、
+      # 文字通道照旧、精选线不再被它抬高(3 (32) 装机「人 火车」掉 5 张的机制)
+      - name: 编译并运行 App 自身截图判定断言(批173)
+        run: |
+          swiftc -O MediaSeek/Core/AppSelfText.swift \
+            scripts/app_self_text_test.swift -o /tmp/appself
+          /tmp/appself
+
+      - name: 运行 App 自身截图存储模拟(批173)
+        run: python3 scripts/sim_app_self_test.py

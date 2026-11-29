@@ -397,3 +397,15 @@
    (身份证 66 / 鱼 38 / 人 0 / 江 0),「人」那句余量薄(对的最低 1.1、错的最高 0.9),阳光 沙滩 没量过
    ——动这条之前先拿装机日志的「交集卡线」行对一遍。测试 `scripts/siglip_word_gate_test.swift`
    (12 项,数字全是 3 (31) 取证日志 + 用户裁决)。
+15. **App 自身的截图不进画面通道(批173)**——OCR 正文里读得出「智搜」(`AppSelfText`;搜索页
+   标题栏的名字,结果页 / 资料库 / 设置页顶上都有)的照片 / 视频,在 `VectorStore` 里统一排除:
+   `search` / `searchRelative` 跳过它的照片 / 视频帧 / 截图分块行,`allPhotoLabels` /
+   `allVideoFrameLabels` 跳过它的牌;文字通道、用户标签、人脸、资料库计数不动。起因=3 (32) 装机:
+   用户为发我看结果截的结果页入库后,对自己那句的分数比真照片还高——排到最前,还把精选线
+   (全库最高分 × 0.85)抬高、挤掉 5 张真照片。集合按库缓存(`appSelfCache`,saveOCR / removeRefs
+   置空 + 5 秒有效期),重算是一次 `LIKE` 扫描;查询失败也不拦检索。**新增读图片证据的函数时
+   要接同一套排除**(现在的入口只有这几个);App 改名要同步改 `AppSelfText.marker`。测试
+   `scripts/app_self_text_test.swift`(13 项)、`scripts/sim_app_self_test.py`(23 项,SQL 与判定同构);
+   本机可用桩模块对 `VectorStore.swift` 做类型检查(AppData scratch `stub_sqlite\run.cmd`)。
+   装机判据:diag 多一行「App自身截图[词组] 全库=N 张(画面结果里已排除) ref(文字开头)…」;
+   「语义:汽车 海滩」= 1 张(「桥 美女」结果页那张 F931F33E 被认出,OCR 开头带「智搜」)。

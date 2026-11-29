@@ -1,7 +1,9 @@
 @echo off
 rem Local logic assertions (Windows): 141 query-understanding checks + 30 tile-geometry/rule checks
+rem + 12 SigLIP word-gate checks (batch 172) + 13 app-self text checks (batch 173)
 rem + Python mirror + 2.0 image-slot migration state machine (scripts\sim_image_slot_test.py)
-rem + screenshot-tile storage simulation (scripts\sim_photo_tiles_test.py, batch 170).
+rem + screenshot-tile storage simulation (scripts\sim_photo_tiles_test.py, batch 170)
+rem + app-self screenshot storage simulation (scripts\sim_app_self_test.py, batch 173).
 rem Runs in seconds before pushing - no macOS CI queue (created 2026-10-23 after
 rem repeated capacity rejections on macOS runners during US peak hours).
 rem One-time deps:
@@ -40,6 +42,12 @@ if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_wordgate_test.exe"
 if errorlevel 1 exit /b 1
 
+echo == App-self screenshot text 13 assertions (batch 173, local swiftc) ==
+swiftc -O -o "%TEMP%\mediaseek_appself_text_test.exe" scripts\app_self_text_test.swift MediaSeek\Core\AppSelfText.swift
+if errorlevel 1 echo [FAIL] compile error & exit /b 1
+"%TEMP%\mediaseek_appself_text_test.exe"
+if errorlevel 1 exit /b 1
+
 echo == Python mirror exhaustive (dictionary/labels/generic) ==
 python scripts\label_tokens_mirror.py
 if errorlevel 1 exit /b 1
@@ -50,4 +58,8 @@ if errorlevel 1 exit /b 1
 
 echo == Screenshot tile storage simulation (batch 170, Python sqlite3) ==
 python scripts\sim_photo_tiles_test.py
+if errorlevel 1 exit /b 1
+
+echo == App-self screenshot storage simulation (batch 173, Python sqlite3) ==
+python scripts\sim_app_self_test.py
 if errorlevel 1 exit /b 1

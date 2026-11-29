@@ -319,6 +319,8 @@ final class VectorStore {
         let existing = try refKeys(kinds: kinds)
         let stale = existing.subtracting(keep)
         guard !stale.isEmpty else { return }
+        // 批173:删的是图,App 自身截图的集合跟着重算
+        appSelfCache = nil
         let ph = kinds.map { _ in "?" }.joined(separator: ",")
         let stmt = try prepare("DELETE FROM items WHERE kind IN (\(ph)) AND ref_key = ?")
         defer { sqlite3_finalize(stmt) }
@@ -462,10 +464,52 @@ final class VectorStore {
         try exec("UPDATE files SET indexed = 0")
     } }
 
+    // MARK: - App 自身截图(批173):一律不进画面通道
+
+    /// 「App 自身」的图 = OCR 正文里读得出「智搜」的照片 / 视频(判定与来由见 AppSelfText)。
+    /// 这里只管缓存与排除:search / searchRelative 跳过它的照片 / 视频帧 / 截图分块行,
+    /// allPhotoLabels / allVideoFrameLabels 跳过它的牌——所有画面搜索路径都经过这几个函数,
+    /// 按分数定的线(精选线、尾线、相对分)也就不会再被它抬高。文字通道(searchOCRText)、
+    /// 用户标签、人脸、资料库计数都不动:搜图里的字还能找到它。
+    /// 缓存只在串行队列(serialized)里读写:saveOCR 写完置空、removeRefs 删图置空;
+    /// 另有 5 秒有效期兜底(漏掉的写入路径最多让一张新截图多出现 5 秒)。
+    /// 重算 = ocr_text 表一次 LIKE 扫描 + 命中行逐条看
+    private static let appSelfKinds: Set<ItemKind> = [.photo, .videoFrame, .photoTile]
+    private static let appSelfCacheTTL: TimeInterval = 5
+    private var appSelfCache: (at: Date, refs: Set<String>)?
+
+    /// 库里当前的 App 自身图(诊断用)
+    func appSelfRefs() -> Set<String> { serialized { appSelfRefsLocked() } }
+
+    private func appSelfRefsLocked() -> Set<String> {
+        if let c = appSelfCache, Date().timeIntervalSince(c.at) < Self.appSelfCacheTTL { return c.refs }
+        var refs: Set<String> = []
+        // 这条查询失败(语句有 Python 同构模拟,理论上不会)也不能拦住检索:当成没有 App 自身图
+        if db != nil, let stmt = try? prepare("""
+                SELECT o.ref_key, o.text FROM ocr_text o
+                WHERE o.text LIKE '%\(AppSelfText.markerHead)%'
+                  AND EXISTS (SELECT 1 FROM items i WHERE i.ref_key = o.ref_key AND i.kind IN ('photo', 'videoFrame'))
+                """) {
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let k = sqlite3_column_text(stmt, 0), let t = sqlite3_column_text(stmt, 1) else { continue }
+                let raw = String(cString: t)
+                if AppSelfText.isAppSelf(ocr: Self.splitSpeech(raw)?.ocr ?? raw) {
+                    refs.insert(String(cString: k))
+                }
+            }
+        }
+        appSelfCache = (Date(), refs)
+        return refs
+    }
+
     /// 余弦检索(向量写入时已归一化,点积即余弦)
     func search(space: String, kinds: [ItemKind], query: [Float],
                 limit: Int, minScore: Float, among: Set<String>? = nil) throws -> [SearchHit] { try serialized {
         guard let db else { return [] }
+        // 批173:App 自身的截图不进画面通道(只有照片 / 视频帧 / 截图分块类行才查集合)
+        var appSelf: Set<String> = []
+        if kinds.contains(where: { Self.appSelfKinds.contains($0) }) { appSelf = appSelfRefsLocked() }
         let ph = kinds.map { _ in "?" }.joined(separator: ",")
         let stmt = try prepare("""
         SELECT kind, ref_key, frame_index, title, created_at, dim, vec, color
@@ -483,6 +527,7 @@ final class VectorStore {
             let refKey = String(cString: sqlite3_column_text(stmt, 1))
             // 结果内限定:只对基数集合内的行算分(全表扫描成本不变)
             if let among, !among.contains(refKey) { continue }
+            if !appSelf.isEmpty, Self.appSelfKinds.contains(kind), appSelf.contains(refKey) { continue }
             let frameIndex = Int(sqlite3_column_int(stmt, 2))
             let title = sqlite3_column_type(stmt, 3) == SQLITE_NULL
                 ? nil : String(cString: sqlite3_column_text(stmt, 3))
@@ -518,6 +563,9 @@ final class VectorStore {
     func searchRelative(space: String, kinds: [ItemKind], query: [Float], refs: [Float],
                         limit: Int, minAbs: Float, minZ: Float, only: [String]? = nil) throws -> [(hit: SearchHit, z: Float)] { try serialized {
         guard let db, !query.isEmpty, !refs.isEmpty, refs.count % query.count == 0 else { return [] }
+        // 批173:App 自身的截图不进画面通道
+        var appSelf: Set<String> = []
+        if kinds.contains(where: { Self.appSelfKinds.contains($0) }) { appSelf = appSelfRefsLocked() }
         let dim = query.count
         let refCount = refs.count / dim
         // 参照向量按行切成数组(vDSP.dot 吃数组;只切一次,循环里复用)
@@ -547,6 +595,10 @@ final class VectorStore {
         }
         var out: [(hit: SearchHit, z: Float)] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
+            let kind = ItemKind(rawValue: String(cString: sqlite3_column_text(stmt, 0))) ?? .file
+            let refKey = String(cString: sqlite3_column_text(stmt, 1))
+            // 批173:App 自身的截图不进画面通道(先跳,省掉 66 个参照分)
+            if !appSelf.isEmpty, Self.appSelfKinds.contains(kind), appSelf.contains(refKey) { continue }
             let rowDim = Int(sqlite3_column_int(stmt, 5))
             guard rowDim == dim, let blob = sqlite3_column_blob(stmt, 6) else { continue }
             let v = blob.assumingMemoryBound(to: Float.self)
@@ -567,8 +619,6 @@ final class VectorStore {
             guard variance > 1e-10 else { continue }
             let z = (score - mean) / variance.squareRoot()
             guard z >= minZ else { continue }
-            let kind = ItemKind(rawValue: String(cString: sqlite3_column_text(stmt, 0))) ?? .file
-            let refKey = String(cString: sqlite3_column_text(stmt, 1))
             let frameIndex = Int(sqlite3_column_int(stmt, 2))
             let title = sqlite3_column_type(stmt, 3) == SQLITE_NULL
                 ? nil : String(cString: sqlite3_column_text(stmt, 3))
@@ -624,12 +674,15 @@ final class VectorStore {
     /// 全部照片标签行(检索端做 token 级精确匹配用)
     func allPhotoLabels() throws -> [(refKey: String, title: String)] { try serialized {
         guard let db else { return [] }
+        let appSelf = appSelfRefsLocked()
         let stmt = try prepare("SELECT ref_key, title FROM items WHERE kind = 'photoLabel' AND title IS NOT NULL")
         defer { sqlite3_finalize(stmt) }
         var out: [(String, String)] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            out.append((String(cString: sqlite3_column_text(stmt, 0)),
-                        String(cString: sqlite3_column_text(stmt, 1))))
+            let refKey = String(cString: sqlite3_column_text(stmt, 0))
+            // 批173:App 自身截图的牌不算
+            if appSelf.contains(refKey) { continue }
+            out.append((refKey, String(cString: sqlite3_column_text(stmt, 1))))
         }
         return out.map { (refKey: $0.0, title: $0.1) }
     } }
@@ -637,12 +690,15 @@ final class VectorStore {
     /// 全部视频帧标签行(视频侧的标签精确通道数据源)
     func allVideoFrameLabels() throws -> [(refKey: String, title: String)] { try serialized {
         guard let db else { return [] }
+        let appSelf = appSelfRefsLocked()
         let stmt = try prepare("SELECT ref_key, title FROM items WHERE kind = 'videoFrameLabel' AND title IS NOT NULL")
         defer { sqlite3_finalize(stmt) }
         var out: [(String, String)] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            out.append((String(cString: sqlite3_column_text(stmt, 0)),
-                        String(cString: sqlite3_column_text(stmt, 1))))
+            let refKey = String(cString: sqlite3_column_text(stmt, 0))
+            // 批173:App 自身的录屏(帧里读得出「智搜」)的牌不算
+            if appSelf.contains(refKey) { continue }
+            out.append((refKey, String(cString: sqlite3_column_text(stmt, 1))))
         }
         return out.map { (refKey: $0.0, title: $0.1) }
     } }
@@ -889,6 +945,8 @@ final class VectorStore {
     /// 重转——换图像模型/全量重建/改抽帧数都会触发。语音段永远追加在行尾
     /// (appendSpeechText),这里取行尾那一段原样接回去
     func saveOCR(refKey: String, text: String) throws { try serialized {
+        // 批173:App 自身截图靠 OCR 正文认,文字一变就重算(下一次 search 时)
+        appSelfCache = nil
         var merged = text
         let rd = try prepare("SELECT text FROM ocr_text WHERE ref_key = ?")
         defer { sqlite3_finalize(rd) }

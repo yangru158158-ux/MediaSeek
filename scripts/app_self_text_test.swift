@@ -1,0 +1,65 @@
+import Foundation
+
+// 批173:认「本 App 自己的截图」的判定断言——Windows 本机 swiftc 可跑(只依赖 Foundation)。
+// 文字样本取自 TestFlight 3 (30) / 3 (32) 装机日志里真实的 OCR 开头(diag 的「文=」)。
+// 用户 2026-11-29 定的规矩:「这个 App 自己界面的截图,一律不算画面搜索结果,也不参与筛选」。
+
+@main
+enum AppSelfTextTest {
+    private static var passed = 0
+    private static var failed: [String] = []
+
+    private static func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
+        if condition() { passed += 1 } else { failed.append(message) }
+    }
+
+    /// VectorStore 那边「去掉所有空白」的同款:判定为真的串,预筛首字一定还在(SQL 的 LIKE 才不会把它挡掉)
+    private static func squashed(_ s: String) -> String {
+        var out = ""
+        for ch in s where !ch.isWhitespace { out.append(ch) }
+        return out
+    }
+
+    static func main() {
+        // 1. 真 OCR:3 (30) 日志里 F931F33E 的文字开头——本 App「语义:桥美女」结果页的截图
+        let real = "10:23 智搜 Q 语义：桥美女 全部 照片 视频 全部1,022 文字0 找"
+        expect(AppSelfText.isAppSelf(ocr: real), "本 App 结果页截图的 OCR(日志原文)认得出")
+        // 3 (32) 日志里别的图的 OCR 开头,一张都不能中招
+        expect(!AppSelfText.isAppSelf(ocr: "3:42 ！！ 心） X 为你推荐 正在关注 AI 股票 政治 商＋ ① 89"),
+               "别的 App 的截图(鹈鹕骑自行车那张)不算")
+        expect(!AppSelfText.isAppSelf(ocr: "%EL <Q侣 如侣 H： %18 O 往米台湾通行证 L11857203 YA"),
+               "证件打印页不算")
+        expect(!AppSelfText.isAppSelf(ocr: "9:22 9 品. 5G < Q 搜索上海景点 ••• 推荐排序、 景点类型、"),
+               "旅游 App 的截图不算(里面只有「搜索」)")
+
+        // 2. 名字两个字被 Vision 拆开读也算;只是字面相近的不算
+        expect(AppSelfText.isAppSelf(ocr: "智搜"), "只有名字两个字")
+        expect(AppSelfText.isAppSelf(ocr: "智 搜") && AppSelfText.isAppSelf(ocr: "智\n搜")
+               && AppSelfText.isAppSelf(ocr: " 9:41 \n 智 \t 搜 \n") && AppSelfText.isAppSelf(ocr: "智\r\n搜"),
+               "两个字被拆成两行 / 中间夹空格或制表符也算")
+        expect(!AppSelfText.isAppSelf(ocr: "") && !AppSelfText.isAppSelf(ocr: "智慧 搜索")
+               && !AppSelfText.isAppSelf(ocr: "搜智") && !AppSelfText.isAppSelf(ocr: "智者乐水")
+               && !AppSelfText.isAppSelf(ocr: "智 慧 搜 索 引擎"),
+               "空 / 只是字相同或相近 / 顺序反了都不算")
+        // 全角空格、不换行空格也是空白
+        expect(AppSelfText.isAppSelf(ocr: "智\u{3000}搜") && AppSelfText.isAppSelf(ocr: "智\u{00A0}搜"),
+               "全角空格 / 不换行空格夹在中间也算")
+
+        // 3. 名字与 SQL 预筛首字一致
+        expect(AppSelfText.marker == "智搜" && AppSelfText.markerHead == "智"
+               && AppSelfText.marker.hasPrefix(AppSelfText.markerHead),
+               "预筛首字必须是名字的第一个字,否则 SQL 会把它挡掉")
+        for sample in ["智搜", "a 智搜 b", "智\t搜", "10:23 智搜 Q"] {
+            expect(AppSelfText.isAppSelf(ocr: sample) && squashed(sample).contains(AppSelfText.markerHead),
+                   "判定为真的串一定过得了 SQL 预筛:\(sample)")
+        }
+
+        if failed.isEmpty {
+            print("PASS: App 自身截图判定 \(passed) 项断言全部通过(真 OCR / 拆开的两个字 / 相近字不算 / 预筛首字一致)")
+        } else {
+            print("FAIL: App 自身截图判定 \(failed.count) 项失败(通过 \(passed))")
+            for f in failed { print("  FAIL  \(f)") }
+            exit(1)
+        }
+    }
+}

@@ -1247,6 +1247,16 @@ final class SearchEngine {
                     IndexingCoordinator.DiagLog.shared.event(
                         "语义明细[\(query)] " + wordDiag.joined(separator: " ")
                         + " a=\(aKeys?.count ?? 0) b=\(bKeys?.count ?? 0) 交集=\(result.count) 复核去=\(tileRemoved)")
+                    // 批173仪器:库里的 App 自身截图(画面通道已排除,见 AppSelfText)——张数 + 前几张的
+                    // 文字开头。装机核对「排最前的那两张结果页截图有没有被认出来」靠它
+                    let appSelf = store.appSelfRefs()
+                    if !appSelf.isEmpty {
+                        let shown = Array(appSelf.sorted().prefix(20))
+                        let heads = (try? store.ocrSnippets(refKeys: shown, maxChars: 24)) ?? [:]
+                        IndexingCoordinator.DiagLog.shared.event(
+                            "App自身截图[\(query)] 全库=\(appSelf.count) 张(画面结果里已排除)"
+                            + shown.map { " \($0.prefix(8))(\(heads[$0] ?? ""))" }.joined())
+                    }
                     // 交集空:空态提示用首个 SigLIP 词最高分(下方空态守卫段
                     // 按 isectWords 跳过;不引行号——批107 验收教训)
                     if hits.isEmpty, !sigWords.isEmpty { lastSemanticTopScore = firstWordTop }
