@@ -1148,7 +1148,8 @@ final class IndexingCoordinator: ObservableObject {
     ///    indexConcurrency 设置项;闸外不算 ANE 压力,defer 保证释放);
     /// ②重试前查取消——正在挂死的调用救不了,但「重试再挂 10 秒」直接
     /// 跳过,停止后最多 10 秒内排空(227 装机「反复按停止无效」实锤)
-    nonisolated private static func embedWithANERetry(
+    /// 批167:改为 internal——TileProbe(分块取证)在搜索之后对候选图的各块嵌图,走同一个闸、同一次重试
+    nonisolated static func embedWithANERetry(
         _ clip: SigLIPEmbedder, _ cg: CGImage) async throws -> [Float] {
         await aneGate.wait()
         _embedInFlight.add(1)
@@ -1507,8 +1508,9 @@ final class IndexingCoordinator: ObservableObject {
         }
     }
 
-    /// 高分辨率图降采样到嵌入模型需要的尺寸(资源不足时返回 nil,不再强解包)
-    nonisolated private static func downscaled(_ image: CGImage, to side: Int) -> CGImage? {
+    /// 高分辨率图降采样到嵌入模型需要的尺寸(资源不足时返回 nil,不再强解包)。
+    /// 批167:改为 internal——TileProbe(分块取证)的整图重算与各块降采样用同一份代码,链路才与索引一致
+    nonisolated static func downscaled(_ image: CGImage, to side: Int) -> CGImage? {
         let cs = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
                                   bytesPerRow: side * 4, space: cs,

@@ -1114,6 +1114,42 @@ final class SearchEngine {
                             IndexingCoordinator.DiagLog.shared.event(
                                 "精选线[\(query)] " + lineParts.joined(separator: " | "))
                         }
+                        // 批167(用户选 C:「分块细看」):分块取证——只记日志,不改结果。全精确形态下把
+                        // 结果 + 被剔 + 每个精确词两张带牌参照(各词精选候选里分数最高的牌命中)交给
+                        // TileProbe,搜索返回之后在后台切 3×3 块逐块嵌图打分。先回答「分块能不能把
+                        // 有 / 没有分开」「每块嵌图多少毫秒」,再定规矩与正式做法(详见 TileProbe)
+                        if sigWords.isEmpty {
+                            let dbScores: (String) -> [String: Float] = { ref in
+                                var d: [String: Float] = [:]
+                                for (j, w) in hardWords.enumerated() {
+                                    if let s = refineBands[j][ref] { d[w] = s }
+                                }
+                                return d
+                            }
+                            var probeTargets: [TileProbe.Target] = []
+                            for ref in evidenceKept {
+                                probeTargets.append(TileProbe.Target(key: ref, role: "结果", db: dbScores(ref)))
+                            }
+                            for ref in evidenceDroppedTop.prefix(4) {
+                                probeTargets.append(TileProbe.Target(key: ref, role: "被剔", db: dbScores(ref)))
+                            }
+                            for (j, w) in hardWords.enumerated() {
+                                let references = hardSets[j]
+                                    .filter { !evRefs.contains($0) }
+                                    .sorted { (refineBands[j][$0] ?? -1) > (refineBands[j][$1] ?? -1) }
+                                    .prefix(2)
+                                for ref in references {
+                                    probeTargets.append(TileProbe.Target(
+                                        key: ref, role: "参照·\(w)", db: [w: refineBands[j][ref] ?? -1]))
+                                }
+                            }
+                            let probeWords = hardWords.map { (word: $0, query: Self.siglipQuery($0, nativeZh: nativeZh)) }
+                            let probeQuery = query, probeModels = models, probePhoto = photo, probeSiglip = siglip
+                            Task.detached(priority: .utility) {
+                                await TileProbe.run(query: probeQuery, targets: probeTargets, words: probeWords,
+                                                    models: probeModels, photo: probePhoto, siglip: probeSiglip)
+                            }
+                        }
                     }
                     hits = result.map { ref -> SearchHit in
                         SearchHit(kind: .photo, refKey: ref, frameIndex: 0,

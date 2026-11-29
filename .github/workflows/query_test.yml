@@ -9,12 +9,16 @@ on:
     paths:
       - "MediaSeek/Core/QueryUnderstanding.swift"
       - "scripts/query_understanding_test.swift"
+      - "MediaSeek/Core/TileGeometry.swift"
+      - "scripts/tile_geometry_test.swift"
       - ".github/workflows/query_test.yml"
   push:
     branches: [main]
     paths:
       - "MediaSeek/Core/QueryUnderstanding.swift"
       - "scripts/query_understanding_test.swift"
+      - "MediaSeek/Core/TileGeometry.swift"
+      - "scripts/tile_geometry_test.swift"
       - ".github/workflows/query_test.yml"
 
 jobs:
@@ -34,3 +38,11 @@ jobs:
             MediaSeek/Core/LabelZh.swift MediaSeek/Core/LabelZhExtra.swift \
             scripts/query_understanding_test.swift -o /tmp/qtest
           /tmp/qtest
+
+      # 批167(分块取证用的整数切块):同样只依赖 Foundation,ubuntu 直接跑。
+      # 不变量=块数固定、恰好铺满、不重叠、余数并进最后一块、行优先编号
+      - name: 编译并运行分块几何断言(批167)
+        run: |
+          swiftc -O MediaSeek/Core/TileGeometry.swift \
+            scripts/tile_geometry_test.swift -o /tmp/tilegeom
+          /tmp/tilegeom

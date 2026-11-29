@@ -355,3 +355,13 @@
    仪器,条件按「本该进结果」写,不能依赖它没被别处拦。
    **给「分数最高的一批」加任何「分数不够高就剔」的规则前,先看这条规则在这批
    分数上到底拦不拦得住东西。**
+12. **分块取证(TileProbe,批167)只记日志、不改结果**——用户选 C(「分块细看」)后的第一步。
+   搜索返回之后在后台 `Task.detached` 里跑:结果 + 被剔 + 每个精确词两张带牌参照(合计 ≤8 张)
+   切成 3×3 块,逐块过图像塔,记每块对各词的分数、嵌图毫秒、整图重算分(与库分对拍)。要点:
+   ①嵌图必须走 `IndexingCoordinator.embedWithANERetry`(同一个 ANE 闸 + 一次超时重试),降采样
+   用 `IndexingCoordinator.downscaled(to: 320)`,与索引同一条链路——否则块分数与库分不可比;
+   ②图像塔只认 `models.ensureImageTower()` 的返回值,未就绪就记一行跳过,不硬等;
+   ③同一次进程里同一 (ref, 词组) 只量一次(State 容器 + 锁);④几何在 `TileGeometry.swift`
+   (只依赖 Foundation),断言 `scripts/tile_geometry_test.swift`(17 项:边长 3...400 全部尺寸穷举
+   铺满、最高块、网格文本),本机 `local_logic_tests.cmd` 与 CI `query_test.yml` 都跑。
+   **正式版(块分数怎么变成规矩、索引时预算还是搜索时现算)要等取证日志回来再定,别先写规则。**
