@@ -287,6 +287,29 @@ final class SearchEngine {
                     parts[r, default: []].append(SearchFeatureRow.feature(t, abs: absScore[r], z: z[r]))
                 }
             }
+            // 批181:性别词的搜索多记四列绝对分(相对分记 -):英文对比串、本义词 / 反义词的中文提示语——
+            // enFwd / enOpp / zhFwd / zhOpp(fwd = 查的那个性别)。装机后「是不是男的」逐张可核,调容差不用再发取证版
+            let genderKey = terms
+                .map { QueryUnderstanding.genderAlias(of: QueryUnderstanding.simplified($0)) ?? QueryUnderstanding.simplified($0) }
+                .first { QueryUnderstanding.genderContrast(of: $0) != nil }
+            if let genderKey, let enPair = QueryUnderstanding.genderContrast(of: genderKey),
+               let zhPair = QueryUnderstanding.genderChinesePair(of: genderKey) {
+                let extra: [(label: String, text: String)] = [
+                    ("enFwd", enPair.fwd), ("enOpp", enPair.opp),
+                    ("zhFwd", Self.siglipQuery(zhPair.fwd, nativeZh: true)),
+                    ("zhOpp", Self.siglipQuery(zhPair.opp, nativeZh: true)),
+                ]
+                for item in extra {
+                    guard let q = try? siglip.embedQuery(item.text) else { continue }
+                    let absScore = Dictionary(((try? store.search(
+                        space: siglip.space, kinds: [.photo, .videoFrame], query: q,
+                        limit: max(4000, refList.count * 8), minScore: -1, among: scoredRefs)) ?? [])
+                        .map { ($0.refKey, $0.score) }, uniquingKeysWith: { max($0, $1) })
+                    for r in refList {
+                        parts[r, default: []].append(SearchFeatureRow.feature(item.label, abs: absScore[r], z: nil))
+                    }
+                }
+            }
             for (r, v) in parts { features[r] = v.joined(separator: ";") }
         }
         let plates = Self.plateMap(store)
@@ -871,7 +894,13 @@ final class SearchEngine {
         // 文档噪声(221 装机实测)。视觉词与 concept 统一繁→简归一;文字通道
         // 保留原词,转换词以追加变体并入(scriptVariants,原词+转换词双向无损)
         let simTerms = terms.map { QueryUnderstanding.simplified($0) }
-        let visualTerms = simTerms.filter { !Self.containsDigit($0) }
+        // 批181(用户 2026-11-30 凌晨):单字「男 / 女」App 不认识(词典未收、不是性别词、标签词集只有自己;
+        // 3 (40) 装机「2024 男」画面 0~4 张)。年份被剥成时间筛子后它单独成词,视觉概念按「男人 / 女人」走
+        // (QueryUnderstanding.genderAlias):SigLIP 查询串、性别深潜、对比边距、标签词集都跟着变;
+        // 文字 / 用户标签仍用原词 terms。多词里的「男」不动(and:杨如 男 等走 searchScoped,3 (39) 装机 122
+        // 是好的),所以只在整句只有这一个词时归一
+        let genderAliasTerm = simTerms.count == 1 ? QueryUnderstanding.genderAlias(of: simTerms[0]) : nil
+        let visualTerms = simTerms.filter { !Self.containsDigit($0) }.map { genderAliasTerm ?? $0 }
         let concept = visualTerms.isEmpty ? query : visualTerms.joined(separator: " ")
         // 第六十二批:专名词(华研机器人——连续生字符≥2,判据见
         // QueryUnderstanding.isProperNoun)整词只走文字通道。第六十批管住了
@@ -906,6 +935,7 @@ final class SearchEngine {
         // dist:远景女照 margin +0.019~+0.030/男照 -0.006~-0.030/合影 +0.005~+0.006
         // 被 0.010 挡住;中性物体历史标定 ±0.004 同样过不了线)
         let genderDive = simTerms.contains { QueryUnderstanding.genderOpposite(of: $0) != nil }
+            || genderAliasTerm != nil   // 批181:归一后的「男人 / 女人」本身就是性别词
 
         let imageKinds: [ItemKind] = scope == .all ? [.photo, .videoFrame]
             : (scope == .photo ? [.photo] : (scope == .video ? [.videoFrame] : []))
@@ -1639,7 +1669,7 @@ final class SearchEngine {
             // 「已过双重关」不成立,且性别词同时免尾线=两闸齐开;收窄后与
             // 单词径同款裁决(对比把关)。车道②(有精确证据,桥美女)豁免保持
             if isectWords == nil || isectPureSig,
-               let oppTerm = terms.first(where: { QueryUnderstanding.genderOpposite(of: $0) != nil }),
+               let oppTerm = terms.first(where: { QueryUnderstanding.genderOpposite(of: $0) != nil }) ?? genderAliasTerm,
                let pair = QueryUnderstanding.genderContrast(of: oppTerm),
                let qFwd = try? siglip.embedQuery(pair.fwd),
                let qOpp = try? siglip.embedQuery(pair.opp) {
@@ -1655,6 +1685,50 @@ final class SearchEngine {
                 hits = Self.dedupByRef(hits.filter {
                     ((fwdScores[$0.refKey] ?? $0.score) - (oppScores[$0.refKey] ?? 0)) >= 0.010
                 })
+            }
+            // 批181(用户 2026-11-30 凌晨:「截图上有男人也算呀,有时候只是找数据不一定专挑相片,你得确保是男的吧」):
+            // 性别词的画面命中过两道新关——截图不剔。
+            // ① 先得有人:牌(全牌)里必须有「人」的标签(QueryUnderstanding.plateHasPerson)。3 (40) 装机「2024 男人」
+            //    57 张里 43 张牌上无人(文档 / 截图 34 + 笔记本 / 钱 / 桌子 9),全库对比边距之后 968 张里 ≥452 张无人
+            //    (diag 牌词分布 people=516);苹果的标签在用户相册里从不标男女(man / woman 全库 0 个),「有人」是
+            //    标签系统能给的唯一硬证据。用户本人 4 张自拍就在那 57 张里(第 5 / 6 / 9 / 11 名),people 排在全牌
+            //    第 6~10 个位——所以看全牌。视频帧看帧牌:任一帧有人就算。
+            // ② 中文第二意见:英文对比边距(上面 ≥0.010)照旧,再用中文「男人 / 女人」各打一次分,反义词的分比本义词
+            //    高出 0.005 以上的不要(QueryUnderstanding.genderSecondOpinionRejects,容差依据见那边的注释)。
+            // 只管单词径(年份剥成时间筛子后剩下的那个词、语义: / 原生语义: 单词、结果内单词);多词交集路径不走这里
+            if genderDive, isectWords == nil, !hits.isEmpty {
+                let genderKey = terms.first(where: { QueryUnderstanding.genderOpposite(of: $0) != nil }) ?? genderAliasTerm
+                var personRefs = Set<String>()
+                if imageKinds.contains(.photo), let rows = try? store.allPhotoLabels() {
+                    for r in rows where QueryUnderstanding.plateHasPerson(r.title) { personRefs.insert(r.refKey) }
+                }
+                if imageKinds.contains(.videoFrame), let rows = try? store.allVideoFrameLabels() {
+                    for r in rows where QueryUnderstanding.plateHasPerson(r.title) { personRefs.insert(r.refKey) }
+                }
+                let afterContrast = hits.count
+                hits = hits.filter { personRefs.contains($0.refKey) }
+                let noPerson = afterContrast - hits.count
+                var oppositeLed = 0
+                if let genderKey, let zhPair = QueryUnderstanding.genderChinesePair(of: genderKey),
+                   let qZhFwd = try? siglip.embedQuery(Self.siglipQuery(zhPair.fwd, nativeZh: true)),
+                   let qZhOpp = try? siglip.embedQuery(Self.siglipQuery(zhPair.opp, nativeZh: true)) {
+                    let cands = Set(hits.map(\.refKey))
+                    func zhScores(_ query: [Float]) -> [String: Float] {
+                        Dictionary(((try? store.search(space: siglip.space, kinds: imageKinds, query: query,
+                                  limit: max(topK, cands.count * 8), minScore: 0, among: cands)) ?? [])
+                            .map { ($0.refKey, $0.score) },
+                            uniquingKeysWith: { max($0, $1) })   // 视频多帧同 refKey,保最高分
+                    }
+                    let zhFwd = zhScores(qZhFwd)
+                    let zhOpp = zhScores(qZhOpp)
+                    let beforeOpinion = hits.count
+                    hits = hits.filter {
+                        !QueryUnderstanding.genderSecondOpinionRejects(fwd: zhFwd[$0.refKey] ?? 0, opp: zhOpp[$0.refKey] ?? 0)
+                    }
+                    oppositeLed = beforeOpinion - hits.count
+                }
+                IndexingCoordinator.DiagLog.shared.event(
+                    "性别取证[\(query)] 对比后=\(afterContrast) 无人剔=\(noPerson) 反义剔=\(oppositeLed) 余=\(hits.count)")
             }
             // 相对尾部截断:远弱于头部的长尾(如「人」里混入的屏幕翻拍照)直接砍掉。
             // 低置信收紧(真尺度 2026-10-12):整组最佳 <0.13 = 没有真匹配,列表全是

@@ -23,6 +23,7 @@ on:
       - "scripts/search_feature_row_test.swift"
       - "MediaSeek/Core/BareMergeScale.swift"
       - "scripts/bare_merge_scale_test.swift"
+      - "scripts/gender_person_gate_test.swift"
       - ".github/workflows/query_test.yml"
   push:
     branches: [main]
@@ -43,6 +44,7 @@ on:
       - "scripts/search_feature_row_test.swift"
       - "MediaSeek/Core/BareMergeScale.swift"
       - "scripts/bare_merge_scale_test.swift"
+      - "scripts/gender_person_gate_test.swift"
       - ".github/workflows/query_test.yml"
 
 jobs:
@@ -112,3 +114,13 @@ jobs:
           swiftc -O MediaSeek/Core/BareMergeScale.swift \
             scripts/bare_merge_scale_test.swift -o /tmp/baremerge
           /tmp/baremerge
+
+      # 批181(性别词的画面命中:先得有人 + 中文第二意见;单字「男 / 女」归一):判定只依赖 Foundation——
+      # 牌里有没有人(看全牌)、22 个性别键的中文对对称、「2024 男人」57 张的牌回放、
+      # 第二意见(容差 0.005)不误伤用户本人的自拍(校准表里的真实分数)
+      - name: 编译并运行性别词两道关断言(批181)
+        run: |
+          swiftc -O MediaSeek/Core/QueryUnderstanding.swift \
+            MediaSeek/Core/LabelZh.swift MediaSeek/Core/LabelZhExtra.swift \
+            scripts/gender_person_gate_test.swift -o /tmp/gendergate
+          /tmp/gendergate

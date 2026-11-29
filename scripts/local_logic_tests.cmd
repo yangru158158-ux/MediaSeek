@@ -5,7 +5,8 @@ rem + Python mirror + 2.0 image-slot migration state machine (scripts\sim_image_
 rem + screenshot-tile storage simulation (scripts\sim_photo_tiles_test.py, batch 170)
 rem + app-self screenshot storage simulation (scripts\sim_app_self_test.py, batch 173)
 rem + search feature table row format (scripts\search_feature_row_test.swift, batch 175)
-rem + bare multi-word merge display scale (scripts\bare_merge_scale_test.swift, batch 178).
+rem + bare multi-word merge display scale (scripts\bare_merge_scale_test.swift, batch 178)
+rem + gender-word person gate / second opinion (scripts\gender_person_gate_test.swift, batch 181).
 rem Runs in seconds before pushing - no macOS CI queue (created 2026-10-23 after
 rem repeated capacity rejections on macOS runners during US peak hours).
 rem One-time deps:
@@ -60,6 +61,12 @@ echo == Bare merge scale 9 assertions (batch 178, local swiftc) ==
 swiftc -O -o "%TEMP%\mediaseek_bare_merge_test.exe" scripts\bare_merge_scale_test.swift MediaSeek\Core\BareMergeScale.swift
 if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_bare_merge_test.exe"
+if errorlevel 1 exit /b 1
+
+echo == Gender-word person gate + second opinion 22 assertions (batch 181, local swiftc) ==
+swiftc -O -o "%TEMP%\mediaseek_gender_gate_test.exe" scripts\gender_person_gate_test.swift MediaSeek\Core\QueryUnderstanding.swift MediaSeek\Core\LabelZh.swift MediaSeek\Core\LabelZhExtra.swift
+if errorlevel 1 echo [FAIL] compile error & exit /b 1
+"%TEMP%\mediaseek_gender_gate_test.exe"
 if errorlevel 1 exit /b 1
 
 echo == Python mirror exhaustive (dictionary/labels/generic) ==

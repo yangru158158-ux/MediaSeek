@@ -553,6 +553,58 @@ enum QueryUnderstanding {
         return ("a photo of a \(fwd)", "a photo of a \(opp)")
     }
 
+    /// 批181(用户 2026-11-30 凌晨):单字「男 / 女」→「男人 / 女人」。只认这两个单字,其余返回 nil。
+    /// 3 (40) 装机「2024 男」画面 0~4 张:单字在词典、性别词表、标签词集里都没有(labelTokens("男") 只有它自己、
+    /// 词典未收、genderOpposite 为 nil),年份被剥成时间筛子后单独搜「男」只能走普通单词路。只在整句单独成词时
+    /// 由 SearchEngine 拿它当视觉概念;多词里的「男」不动(and:杨如 男 等走 searchScoped,3 (39) 装机 122 是好的)
+    static func genderAlias(of term: String) -> String? {
+        switch term {
+        case "男": return "男人"
+        case "女": return "女人"
+        default: return nil
+        }
+    }
+
+    /// 批181:牌里有没有「人」——personFamily 里任一标签(按逗号 / 空格切,大小写不敏感);无牌 = false。
+    /// 性别词的画面命中先过这一关(「先得有人」):苹果的标签在用户相册里从不标男女(man / woman 全库 0 个),
+    /// 只标 people / adult / child,「有人」是标签系统能给的唯一硬证据。要看全牌——用户本人的自拍 people 排在
+    /// 牌的第 6~10 个位,只看前几个会误伤
+    static func plateHasPerson(_ plate: String?) -> Bool {
+        guard let plate else { return false }
+        let words = Set(plate.lowercased().components(separatedBy: CharacterSet(charactersIn: ", ")))
+        return !words.isDisjoint(with: personFamily)
+    }
+
+    /// 批181:性别词的中文对比对(第二意见用),键与 genderEnglish 同一套——男人类 → 男人、女人类 → 女人、
+    /// 男孩类 → 男孩、女孩类 → 女孩。反义词经 genderOpposites 取(它那里有的是英文键 man / boy),两边都查这张表
+    static let genderChinese: [String: String] = [
+        "woman": "女人", "women": "女人", "man": "男人", "men": "男人",
+        "girl": "女孩", "boy": "男孩", "female": "女人", "male": "男人",
+        "lady": "女人", "gentleman": "男人",
+        "女人": "女人", "男人": "男人", "女生": "女孩", "男生": "男孩",
+        "女士": "女人", "男士": "男人", "女孩": "女孩", "男孩": "男孩",
+        "美女": "女人", "帅哥": "男人", "母亲": "女人", "父亲": "男人",
+    ]
+    static func genderChinesePair(of query: String) -> (fwd: String, opp: String)? {
+        let key = query.lowercased().trimmingCharacters(in: .whitespaces)
+        guard let fwd = genderChinese[key], let oppRaw = genderOpposites[key],
+              let opp = genderChinese[oppRaw] else { return nil }
+        return (fwd, opp)
+    }
+
+    /// 批181:中文第二意见的容差——反义词的分比本义词高出这么多以上 = 明显偏向另一边,不要。
+    /// 依据 = 用户相册校准表(2026-11-27 实测,照片 13,557 张):他本人的自拍(「男人」分最高的 20 张 + 几张户外
+    /// 自拍,牌都是 eyeglasses / people / adult)中文「男领先」最低 −0.001、多数 +0.02~+0.04,容差 0.005 不误伤;
+    /// 而戴眼镜有人的照片里「女领先超 0.005」的占比,从「男人」≥0.14 段的 3% 升到 0.12~0.13 段的 46%——
+    /// 低分段里明显偏女的多半不是男人(批 50 注释里的「中性 ±0.004」量的是物体,不是带字的截图)
+    static let genderSecondOpinionTolerance: Float = 0.005
+
+    /// 批181:中文第二意见——opp(反义词的分)比 fwd(本义词的分)高出容差以上就剔除。
+    /// 查「男人」时 fwd = 男人分、opp = 女人分;查「女人」时反过来
+    static func genderSecondOpinionRejects(fwd: Float, opp: Float) -> Bool {
+        opp - fwd > genderSecondOpinionTolerance
+    }
+
     /// 批82:底网豁免白名单——只有「卡面不印这个词」的证件词才享
     /// floorTierPermitted 豁免。判据是卡的物理属性,不是模型:身份证正面
     /// 只有「公民身份号码」、证件是泛词、护照卡面印英文——这三个的实体
