@@ -241,11 +241,18 @@ final class SearchEngine {
         let terms = Self.splitTerms(query)
         guard terms.count >= 2, !outcome.hits.isEmpty else { return nil }
         var mode = "裸搜"
-        if spec.channel == .native { mode = "原生语义" }
-        else if spec.channel == .semantic { mode = "语义" }
-        else if spec.channel == .text { mode = "文字" }
-        else if spec.connector == .and { mode = "and" }
-        else if spec.connector == .or { mode = "or" }
+        if spec.channel == .native {
+            mode = spec.connector == .and ? "and原生语义" : (spec.connector == .or ? "or原生语义" : "原生语义")
+        } else if spec.channel == .semantic {
+            // 批180:and:语义:x y 与 and:x y 同一条路,取证表里分开记
+            mode = spec.connector == .and ? "and语义" : (spec.connector == .or ? "or语义" : "语义")
+        } else if spec.channel == .text {
+            mode = spec.connector == .or ? "or文字" : "文字"
+        } else if spec.connector == .and {
+            mode = "and"
+        } else if spec.connector == .or {
+            mode = "or"
+        }
         let n = outcome.hits.count
         let sid = String(Int64(Date().timeIntervalSince1970 * 1000))
         // 批176:只给显示顺序前 featureRowLimit 名算分数、写整行,后面的进汇总行(只记标识)——
@@ -569,6 +576,23 @@ final class SearchEngine {
                                            placeLabel: nil, among: within)
         }
         if spec.channel == .text || spec.connector != .none {
+            // 批180(用户 2026-11-29 夜「做」):and: 后面全是画面词时走「且」(与「语义:」多词同一套:
+            // 牌 / 命名的硬证据、SigLIP 词过线、截图复核),不加视频和尾巴。老算法(searchScoped 的逐词求交)
+            // 每个词只认 SigLIP 绝对分的前 15%:校准表离线复现 18 句,老 AND 155 张、「且」302 张,多出来的
+            // 147 张里 139 张两个词都有牌;老 AND 的结果里截图很多(狗 海滩 20 张里 18 张、猫 狗 17 张里 9 张)。
+            // 3 (39) 装机 and:阳光 沙滩 = 19,老人脸视频与房产 / 天气截图排最前。
+            // 带人名 / 数字 / 地名 / 性别词的 and: 不改(3 (39) 装机 and:身份证 杨如 69、and:杨如 男 122
+            // 都是好的:人名本身已是精确筛选);结果内搜索、文件范围、单词的 and: 照旧。
+            // 「and:语义:x y」同理(parseQuery 先连接词再通道,searchScoped 原本把「语义:」忽略掉,
+            // 等同 and:)。「and:文字:」本就是文字求交、「or:」与「and:原生语义:」不动
+            if spec.connector == .and, (spec.channel == .any || spec.channel == .semantic),
+               within == nil, scope != .file, let siglip, andAllVisualTerms(query) {
+                IndexingCoordinator.DiagLog.shared.event("and改道[\(query)] 全是画面词\(spec.channel == .semantic ? "(and:语义:)" : "(and:)") → 走「且」(与语义:多词同一套,不加视频和尾巴)")
+                return try await runMainSearch(
+                    query: query, spec: QuerySpec(connector: .none, channel: .semantic, body: query),
+                    semanticOnly: true, scope: scope, topK: topK, siglip: siglip,
+                    dateRange: dateRange, placeRegion: placeRegion, placeLabel: placeLabel)
+            }
             let scoped = try await searchScoped(spec: spec, scope: scope,
                                                 topK: topK, siglip: siglip, within: within)
             return SearchOutcome(hits: scoped.hits, textIDs: scoped.textIDs,
@@ -669,6 +693,16 @@ final class SearchEngine {
                                        scope: scope, topK: topK, siglip: siglip,
                                        dateRange: dateRange, placeRegion: placeRegion,
                                        placeLabel: placeLabel, among: among)
+    }
+
+    /// 批180:and: 后面是不是「全是画面词」——至少两个词,每个词都是画面词(与 bareVisualWords 同一判据),
+    /// 且没有性别词。只有这种句子把 and: 交给「且」算法;带人名 / 数字 / 地名 / 性别词的照旧逐词求交
+    private func andAllVisualTerms(_ query: String) -> Bool {
+        let terms = Self.splitTerms(query)
+        guard terms.count >= 2, bareVisualWords(query).count == terms.count else { return false }
+        return !terms.contains {
+            QueryUnderstanding.genderContrast(of: $0) != nil || QueryUnderstanding.genderOpposite(of: $0) != nil
+        }
     }
 
     /// 批178:裸搜多词里的画面词——与 searchScoped 判 visualIndexes 同一判据(不含数字、不是地名、
