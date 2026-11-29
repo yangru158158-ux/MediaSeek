@@ -3,7 +3,8 @@ rem Local logic assertions (Windows): 143 query-understanding checks + 30 tile-g
 rem + 12 SigLIP word-gate checks (batch 172) + 13 app-self text checks (batch 173)
 rem + Python mirror + 2.0 image-slot migration state machine (scripts\sim_image_slot_test.py)
 rem + screenshot-tile storage simulation (scripts\sim_photo_tiles_test.py, batch 170)
-rem + app-self screenshot storage simulation (scripts\sim_app_self_test.py, batch 173).
+rem + app-self screenshot storage simulation (scripts\sim_app_self_test.py, batch 173)
+rem + search feature table row format (scripts\search_feature_row_test.swift, batch 175).
 rem Runs in seconds before pushing - no macOS CI queue (created 2026-10-23 after
 rem repeated capacity rejections on macOS runners during US peak hours).
 rem One-time deps:
@@ -46,6 +47,12 @@ echo == App-self screenshot text 13 assertions (batch 173, local swiftc) ==
 swiftc -O -o "%TEMP%\mediaseek_appself_text_test.exe" scripts\app_self_text_test.swift MediaSeek\Core\AppSelfText.swift
 if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_appself_text_test.exe"
+if errorlevel 1 exit /b 1
+
+echo == Search feature row 12 assertions (batch 175, local swiftc) ==
+swiftc -O -o "%TEMP%\mediaseek_feature_row_test.exe" scripts\search_feature_row_test.swift MediaSeek\Core\SearchFeatureLog.swift
+if errorlevel 1 echo [FAIL] compile error & exit /b 1
+"%TEMP%\mediaseek_feature_row_test.exe"
 if errorlevel 1 exit /b 1
 
 echo == Python mirror exhaustive (dictionary/labels/generic) ==

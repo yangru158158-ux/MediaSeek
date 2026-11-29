@@ -19,6 +19,8 @@ on:
       - "scripts/app_self_text_test.swift"
       - "scripts/sim_app_self_test.py"
       - "MediaSeek/Core/VectorStore.swift"
+      - "MediaSeek/Core/SearchFeatureLog.swift"
+      - "scripts/search_feature_row_test.swift"
       - ".github/workflows/query_test.yml"
   push:
     branches: [main]
@@ -35,6 +37,8 @@ on:
       - "scripts/app_self_text_test.swift"
       - "scripts/sim_app_self_test.py"
       - "MediaSeek/Core/VectorStore.swift"
+      - "MediaSeek/Core/SearchFeatureLog.swift"
+      - "scripts/search_feature_row_test.swift"
       - ".github/workflows/query_test.yml"
 
 jobs:
@@ -88,3 +92,11 @@ jobs:
 
       - name: 运行 App 自身截图存储模拟(批173)
         run: python3 scripts/sim_app_self_test.py
+
+      # 批175(搜索取证表:每次全局多词搜索把逐结果的分数写进 搜索取证.tsv):行格式只依赖 Foundation——
+      # 字段里不能混进制表符 / 换行、列数与表头一致
+      - name: 编译并运行搜索取证表行格式断言(批175)
+        run: |
+          swiftc -O MediaSeek/Core/SearchFeatureLog.swift \
+            scripts/search_feature_row_test.swift -o /tmp/featurerow
+          /tmp/featurerow

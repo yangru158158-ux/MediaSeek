@@ -221,9 +221,90 @@ final class SearchEngine {
             .filter { !$0.isEmpty }
     }
 
+    /// 批175(用户 2026-11-29:「或许你需要加更多调试信息,我多测试一些词汇语句,才能确定哪种模式最好」):
+    /// 多词搜索的取证表,只记录、不改结果。每次全局多词搜索(裸搜 / 语义: / 原生语义: / and: / or: / 文字:)
+    /// 把显示顺序的每个结果,连同查询里每个词在该照片上的 SigLIP 绝对分与相对分 z、牌面、证据标签,
+    /// 写进「搜索取证.tsv」(SearchFeatureLog),并在 diag 留一行摘要。同一句话三种写法各搜一次,
+    /// 离线就能算出各模式的交集与差集、差在哪一项分数上——不靠肉眼在几百张里比。
+    /// 3 (34) 装机的由头:阳光 沙滩 裸搜 27 / 语义: 227 / 原生语义: 353,用户说分不出哪种更对。
+    /// 只记照片的分数(视频帧 / 文件不参与多词语义);单字查询与结果内搜索不记。
+    /// 在搜索返回之后的后台任务里跑:每词两次全库扫描(绝对分 + 只对结果集算 z),两三个词约 0.1 秒
+    private func searchFeatureBlock(raw: String, outcome: SearchOutcome, siglip: SigLIPEmbedder?,
+                                    store: VectorStore) -> (block: String, summary: String)? {
+        let spec = Self.parseQuery(raw)
+        let query = spec.channel == .native ? spec.body : QueryUnderstanding.core(spec.body)
+        let terms = Self.splitTerms(query)
+        guard terms.count >= 2, !outcome.hits.isEmpty else { return nil }
+        var mode = "裸搜"
+        if spec.channel == .native { mode = "原生语义" }
+        else if spec.channel == .semantic { mode = "语义" }
+        else if spec.channel == .text { mode = "文字" }
+        else if spec.connector == .and { mode = "and" }
+        else if spec.connector == .or { mode = "or" }
+        let n = outcome.hits.count
+        let sid = String(Int64(Date().timeIntervalSince1970 * 1000))
+        var features: [String: String] = [:]
+        let photoRefs = Set(outcome.hits.filter { $0.kind == .photo }.map(\.refKey))
+        if let siglip, !photoRefs.isEmpty {
+            let refList = Array(photoRefs)
+            var parts: [String: [String]] = [:]
+            for t in terms {
+                guard let q = try? siglip.embedQuery(Self.siglipQuery(t, nativeZh: true)) else { continue }
+                let absScore = Dictionary(((try? store.search(
+                    space: siglip.space, kinds: [.photo], query: q,
+                    limit: max(4000, refList.count * 8), minScore: -1, among: photoRefs)) ?? [])
+                    .map { ($0.refKey, $0.score) }, uniquingKeysWith: { max($0, $1) })
+                var z: [String: Float] = [:]
+                if let refVecs = try? relativeReferenceVectors(siglip),
+                   let rows = try? store.searchRelative(
+                    space: siglip.space, kinds: [.photo], query: q, refs: refVecs,
+                    limit: max(refList.count, 1), minAbs: -1,
+                    minZ: -Float.greatestFiniteMagnitude, only: refList) {
+                    for r in rows { z[r.hit.refKey] = r.z }
+                }
+                for r in refList {
+                    parts[r, default: []].append(SearchFeatureRow.feature(t, abs: absScore[r], z: z[r]))
+                }
+            }
+            for (r, v) in parts { features[r] = v.joined(separator: ";") }
+        }
+        let plates = Self.plateMap(store)
+        var lines: [String] = []
+        lines.reserveCapacity(n)
+        for (rank, h) in outcome.hits.enumerated() {
+            lines.append(SearchFeatureRow.row(
+                sid: sid, rank: rank + 1, mode: mode, query: query, n: n,
+                kind: h.kind.rawValue, ref: String(h.refKey.prefix(8)),
+                disp: SearchFeatureRow.percent(h.score),
+                features: features[h.refKey] ?? "",
+                plates: SearchFeatureRow.plateHead(plates[h.refKey] ?? "", limit: 4),
+                title: String(h.title.prefix(24))))
+        }
+        let termList = terms.joined(separator: ",")
+        let summary = "取证表[\(query)] 模式=\(mode) n=\(n) 词=\(termList)"
+        return (lines.joined(separator: "\n") + "\n", summary)
+    }
+
 // topK 4000 ≈ 全库:SQLite 向量检索本就全表扫描,加大 LIMIT 几乎零成本
     func search(_ rawQuery: String, scope: SearchScope, topK: Int = 4000,
                 within: Set<String>? = nil) async throws -> SearchOutcome {
+        let outcome = try await searchCore(rawQuery, scope: scope, topK: topK, within: within)
+        // 批175:全局多词搜索记一张取证表(只记录);结果算完才记,放后台,不拖慢返回
+        if within == nil, !outcome.hits.isEmpty {
+            let siglip = await MainActor.run { models.siglip }
+            let raw = rawQuery.trimmingCharacters(in: .whitespaces)
+            Task.detached(priority: .utility) { [self] in
+                if let made = searchFeatureBlock(raw: raw, outcome: outcome, siglip: siglip, store: store) {
+                    SearchFeatureLog.shared.append(made.block)
+                    IndexingCoordinator.DiagLog.shared.event(made.summary)
+                }
+            }
+        }
+        return outcome
+    }
+
+    private func searchCore(_ rawQuery: String, scope: SearchScope, topK: Int = 4000,
+                            within: Set<String>? = nil) async throws -> SearchOutcome {
         let raw = rawQuery.trimmingCharacters(in: .whitespaces)
         guard !raw.isEmpty else { return .empty }
         let spec = Self.parseQuery(raw)
