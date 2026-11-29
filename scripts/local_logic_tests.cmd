@@ -1,5 +1,5 @@
 @echo off
-rem Local logic assertions (Windows): 141 query-understanding checks + 30 tile-geometry/rule checks
+rem Local logic assertions (Windows): 143 query-understanding checks + 30 tile-geometry/rule checks
 rem + 12 SigLIP word-gate checks (batch 172) + 13 app-self text checks (batch 173)
 rem + Python mirror + 2.0 image-slot migration state machine (scripts\sim_image_slot_test.py)
 rem + screenshot-tile storage simulation (scripts\sim_photo_tiles_test.py, batch 170)
@@ -24,7 +24,7 @@ set "PATH=%TC%\usr\bin;%RT%\usr\bin;%PATH%"
 set "SDKROOT=%PLAT%\Windows.platform\Developer\SDKs\Windows.sdk"
 cd /d "%~dp0.."
 
-echo == Query understanding 141 assertions (local swiftc) ==
+echo == Query understanding 143 assertions (local swiftc) ==
 swiftc -O -o "%TEMP%\mediaseek_qtest.exe" scripts\query_understanding_test.swift MediaSeek\Core\QueryUnderstanding.swift MediaSeek\Core\LabelZh.swift MediaSeek\Core\LabelZhExtra.swift
 if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_qtest.exe"

@@ -621,7 +621,22 @@ enum QueryUnderstandingTest {
         expect(r1Mismatch.isEmpty && r1Checked > 3000,
                "R1 新判据与旧判据逐一相同(同名多键名以外的 \(r1Checked) 个词;不符: \(r1Mismatch))")
 
-        // 断言数口径:全文 expect 调用 141 项(另含 1 行函数定义,批94 增 5 批98 增 3
+        // 批174(3 (33) 装机:裸搜「阳光 沙滩」0 张):画面词各自过得了专名闸,拼成整句后却过不了。
+        // 「阳光」词典未收(单独 = 零命中,不算专名)、「沙滩」在册,拼起来 = 部分覆盖 + 连续 2 个
+        // 生字符 → 专名闸判专名 → semanticHits 对整句早退(日志里没有「语义[阳光 沙滩]」行);
+        // 单字画面词同理(「人 火车」:人 后面跟着空格就是 2 个生字符)。searchScoped 的整句分支
+        // 因此绕过这道闸(semanticHits 的 vettedPhrase)。这条断言守住那个前提;若以后专名闸
+        // 自己不再误判拼起来的整句,把这条断言和 vettedPhrase 一起去掉
+        expect(!QueryUnderstanding.isProperNoun("阳光") && !QueryUnderstanding.isProperNoun("沙滩")
+               && !QueryUnderstanding.isProperNoun("人") && !QueryUnderstanding.isProperNoun("火车")
+               && QueryUnderstanding.isProperNoun("阳光 沙滩") && QueryUnderstanding.isProperNoun("人 火车"),
+               "画面词各自不是专名,拼成整句却被专名闸误判(阳光 沙滩 / 人 火车)——整句分支必须绕过它")
+        expect(!QueryUnderstanding.isProperNoun("猫咪") && !QueryUnderstanding.isProperNoun("小狗")
+               && !QueryUnderstanding.isProperNoun("汽车") && !QueryUnderstanding.isProperNoun("海滩")
+               && !QueryUnderstanding.isProperNoun("猫咪 小狗") && !QueryUnderstanding.isProperNoun("汽车 海滩"),
+               "对照:全在册的多字画面词拼起来不误判(猫咪 小狗 / 汽车 海滩)")
+
+        // 断言数口径:全文 expect 调用 143 项(另含 1 行函数定义,批94 增 5 批98 增 3
         // 批134 增 1 批142 增 15:匹配级穷举 1 + 整键/守卫/桥接/同名多键单元面 14;
         // 批142 二修增 4:短语里的多键名 2 + 盖不满/嵌套守卫 2;
         // 批143 净增 6:批134 护栏那条改写为 3 条(词表内的键不拆片段),另增
@@ -633,6 +648,7 @@ enum QueryUnderstandingTest {
         //   全部同名多键名 1 + 真短语/单词直译/未收词 1 + 新旧判据穷举 1);
         // 批164 增 1(语义:多词里「精选」接截图抑制:厨房 / 猫 / 汽车的适用与剔除 1)
         // 批165 增 1(精选档截图抑制收窄:纯纸面牌剔除,带画面内容的不剔 1)
-        print("PASS: 查询理解 141 项确定性回归断言全部通过(含全量标签词典 \(LabelZh.zh.count) 词的词集穷尽与匹配级穷尽)")
+        // 批174 增 2(裸搜多词整句绕过专名闸:各自不是专名、拼起来被误判 1 + 全在册对照 1)
+        print("PASS: 查询理解 143 项确定性回归断言全部通过(含全量标签词典 \(LabelZh.zh.count) 词的词集穷尽与匹配级穷尽)")
     }
 }

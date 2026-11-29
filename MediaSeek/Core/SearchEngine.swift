@@ -1881,9 +1881,15 @@ final class SearchEngine {
                 let phrase = visualTerms.joined(separator: " ")
                 let phraseTokens = QueryUnderstanding.labelTokens(phrase)
                 // 语义阶梯(单词语义同规:0.25/0.15 阶梯、反空兜底、尾线、帧实据护栏)
+                // 批174(3 (33) 装机:裸搜「阳光 沙滩」0 张):整句不再过 semanticHits 开头的专名闸
+                // (vettedPhrase)——进 visualIndexes 的词上面已逐词过了那道闸,拼起来的整句却会
+                // 被它误判:「阳光」词典未收(单独 = 零命中,不算专名)、「沙滩」在册,拼起来 = 部分
+                // 覆盖 + 连续 2 个生字符 → 判专名 → 整句早退,日志里连「语义[阳光 沙滩]」行都没有;
+                // 单字画面词同理(「人 火车」:人 后面跟空格就是 2 个生字符)。批98 的「的」豁免
+                // 只救了「美丽的天空」这一种写法
                 var merged: [SearchHit] = semanticHits(phrase, siglip: siglip, topK: topK,
                                                        within: within, scope: scope, gateScale: gate,
-                                                       nativeZh: nativeZh)
+                                                       nativeZh: nativeZh, vettedPhrase: true)
                 // 标签牌是精确证据:必须【全部】画面词都在牌上命中才算(批41 事故
                 // 不重演——「宝宝 老公」里 老公 没有 Vision 标签,若按「任一词」算,
                 // 所有带 baby 牌的照片都会灌进来)。「模糊的任一」只放在整句那一层
@@ -2321,7 +2327,8 @@ final class SearchEngine {
                               scope: SearchScope = .all,
                               gateScale: Float = 1.0,
                               nativeZh: Bool = false,
-                              andRecall: Bool = false) -> [SearchHit] {
+                              andRecall: Bool = false,
+                              vettedPhrase: Bool = false) -> [SearchHit] {
         guard let siglip else { return [] }
         // 第七十二批:繁→简归一(在通道入口自守,调用方无须预处理)——内部
         // 专名闸/词典模板/证件豁免/性别逻辑全按简体键运转,繁体原串会绕过
@@ -2337,7 +2344,9 @@ final class SearchEngine {
         // 且非性别词 → 跳过视觉(标签/OCR 照常;依据与判据边界见主管线
         // semanticTerms 注释);无标签零命中词(财报类)不受影响,照走多语言
         // (批146:两道闸抽成 siglipSkipped,与裸搜多词判「画面词」共用一处判据)
-        if siglipSkipped(term) { return [] }
+        // 批174:vettedPhrase = 裸搜多词拼出来的整句(调用方已逐词过闸),这里不再过——
+        // 拼起来的整句会被专名闸误判(阳光 沙滩 / 人 火车),判据与依据见 searchScoped 整句分支
+        if !vettedPhrase, siglipSkipped(term) { return [] }
         // 第六十三批性别词深潜(与主管线 genderDive 同规):第三档地板+豁免
         // 尾线,性别裁决交给下方对比边距(低分段实测依据见主管线注释)
         let genderDive = QueryUnderstanding.genderContrast(of: term) != nil

@@ -409,3 +409,12 @@
    本机可用桩模块对 `VectorStore.swift` 做类型检查(AppData scratch `stub_sqlite\run.cmd`)。
    装机判据:diag 多一行「App自身截图[词组] 全库=N 张(画面结果里已排除) ref(文字开头)…」;
    「语义:汽车 海滩」= 1 张(「桥 美女」结果页那张 F931F33E 被认出,OCR 开头带「智搜」)。
+16. **裸搜多词的整句不再过专名闸(批174)**——`searchScoped` 把画面词拼成一句后送进
+   `semanticHits`,原先会在它开头再过一遍单词语义的专名闸(`siglipSkipped`):每个词各自
+   过得了,拼起来却过不了——未收的多字画面词(阳光 / 老公)+ 在册词 = 部分覆盖 + 连续 2 个
+   生字符,单字画面词后面跟空格也是 2 个(人 火车 / 猫 沙发 / 自行车 狗)→ 判专名 → 整句早退,
+   日志里没有「语义[整句]」行(3 (33) 装机:裸搜「阳光 沙滩」0 张)。现在 `semanticHits` 带
+   `vettedPhrase: true` 跳过这道闸(进 visualIndexes 的词上面已逐词过闸);其余调用点不变。
+   **给 semanticHits 加新的前置闸时别让它拦 vettedPhrase 的整句**。断言在
+   `scripts/query_understanding_test.swift`(143 项里的最后 2 条,守「各自不是专名、拼起来被误判」
+   这个前提)。装机判据:裸搜「阳光 沙滩」出结果,diag 有「语义[阳光 沙滩] 路径=常规 命中=…」行。
