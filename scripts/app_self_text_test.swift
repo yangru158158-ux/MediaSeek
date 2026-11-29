@@ -54,8 +54,26 @@ enum AppSelfTextTest {
                    "判定为真的串一定过得了 SQL 预筛:\(sample)")
         }
 
+        // 4. 批176(3 (35) 装机:裸搜「人 火车」第一名是「人物归组」页的截图——那一页的标题不是「智搜」,
+        //    只认「智搜」就漏了):底部页签栏「搜索」「资料库」「设置」三个都读到也算;只读到其中两个不算
+        let peoplePage = "7:38 人物归组\n杨如 × 汉美 与其他人\n人火車 × 1 個影片 · 與其他人 85%\n搜索 资料库 设置"
+        expect(AppSelfText.isAppSelf(ocr: peoplePage), "人物归组页的截图:标题没有「智搜」,靠页签栏认出")
+        expect(AppSelfText.isAppSelf(ocr: "搜索 资料库 设置") && AppSelfText.isAppSelf(ocr: "搜 索\n资 料 库\n设 置"),
+               "只有页签栏三个词 / 三个词被拆开读也算")
+        expect(!AppSelfText.isAppSelf(ocr: "设置 无线局域网 蓝牙 搜索") && !AppSelfText.isAppSelf(ocr: "搜索 设置")
+               && !AppSelfText.isAppSelf(ocr: "资料库 设置"),
+               "三个里缺一个不算(系统设置页只有「设置」「搜索」)")
+        expect(AppSelfText.tabBarMarkers.contains(AppSelfText.tabBarKey) && AppSelfText.marker.hasPrefix(AppSelfText.markerHead),
+               "SQL 预筛的两个词各自是名字的首字 / 页签栏的一个词——否则 SQL 会把它挡掉")
+        expect(AppSelfText.squash(" 智\t搜 \n设 置") == "智搜设置", "去空白:空格 / 制表符 / 换行都去掉")
+        for sample in [peoplePage, "搜索 资料库 设置"] {
+            let q = AppSelfText.squash(sample)
+            expect(AppSelfText.isAppSelf(ocr: sample) && (q.contains(AppSelfText.markerHead) || q.contains(AppSelfText.tabBarKey)),
+                   "判定为真的串一定过得了 SQL 预筛:\(sample)")
+        }
+
         if failed.isEmpty {
-            print("PASS: App 自身截图判定 \(passed) 项断言全部通过(真 OCR / 拆开的两个字 / 相近字不算 / 预筛首字一致)")
+            print("PASS: App 自身截图判定 \(passed) 项断言全部通过(真 OCR / 拆开的两个字 / 相近字不算 / 预筛首字一致 / 页签栏三个词)")
         } else {
             print("FAIL: App 自身截图判定 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }

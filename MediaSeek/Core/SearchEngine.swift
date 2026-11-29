@@ -221,11 +221,16 @@ final class SearchEngine {
             .filter { !$0.isEmpty }
     }
 
+    /// 取证表每次搜索最多写多少整行(后面的结果进汇总行,只记标识)——聊天附件 64KB 截断,
+    /// 文件又有上限(SearchFeatureLog.maxBytes),整行多了几次搜索就装不下
+    private static let featureRowLimit = 60
+
     /// 批175(用户 2026-11-29:「或许你需要加更多调试信息,我多测试一些词汇语句,才能确定哪种模式最好」):
     /// 多词搜索的取证表,只记录、不改结果。每次全局多词搜索(裸搜 / 语义: / 原生语义: / and: / or: / 文字:)
-    /// 把显示顺序的每个结果,连同查询里每个词在该照片上的 SigLIP 绝对分与相对分 z、牌面、证据标签,
-    /// 写进「搜索取证.tsv」(SearchFeatureLog),并在 diag 留一行摘要。同一句话三种写法各搜一次,
-    /// 离线就能算出各模式的交集与差集、差在哪一项分数上——不靠肉眼在几百张里比。
+    /// 把显示顺序前 featureRowLimit 名的每个结果,连同查询里每个词在该照片上的 SigLIP 绝对分与相对分 z、
+    /// 牌面、证据标签、OCR 开头,写进「搜索取证.tsv」(SearchFeatureLog),再给后面的结果各留一行标识汇总,
+    /// 并在 diag 留一行摘要。同一句话三种写法各搜一次,离线就能算出各模式的交集与差集、差在哪一项
+    /// 分数上——不靠肉眼在几百张里比。
     /// 3 (34) 装机的由头:阳光 沙滩 裸搜 27 / 语义: 227 / 原生语义: 353,用户说分不出哪种更对。
     /// 只记照片的分数(视频帧 / 文件不参与多词语义);单字查询与结果内搜索不记。
     /// 在搜索返回之后的后台任务里跑:每词两次全库扫描(绝对分 + 只对结果集算 z),两三个词约 0.1 秒
@@ -243,8 +248,12 @@ final class SearchEngine {
         else if spec.connector == .or { mode = "or" }
         let n = outcome.hits.count
         let sid = String(Int64(Date().timeIntervalSince1970 * 1000))
+        // 批176:只给显示顺序前 featureRowLimit 名算分数、写整行,后面的进汇总行(只记标识)——
+        // 一次几百行整行会把文件撑到聊天附件的 64KB 之外(第一份取证表第二次发来还是开头那三段)
+        let full = Array(outcome.hits.prefix(Self.featureRowLimit))
+        let rest = outcome.hits.dropFirst(Self.featureRowLimit)
         var features: [String: String] = [:]
-        let photoRefs = Set(outcome.hits.filter { $0.kind == .photo }.map(\.refKey))
+        let photoRefs = Set(full.filter { $0.kind == .photo }.map(\.refKey))
         if let siglip, !photoRefs.isEmpty {
             let refList = Array(photoRefs)
             var parts: [String: [String]] = [:]
@@ -269,16 +278,26 @@ final class SearchEngine {
             for (r, v) in parts { features[r] = v.joined(separator: ";") }
         }
         let plates = Self.plateMap(store)
+        // OCR 开头(批176):截图是什么页面、为什么被 / 没被认成 App 自身,离线也看得到
+        let ocrHeads = (try? store.ocrSnippets(refKeys: full.map(\.refKey), maxChars: 40)) ?? [:]
         var lines: [String] = []
-        lines.reserveCapacity(n)
-        for (rank, h) in outcome.hits.enumerated() {
+        lines.reserveCapacity(full.count + 2)
+        for (rank, h) in full.enumerated() {
             lines.append(SearchFeatureRow.row(
                 sid: sid, rank: rank + 1, mode: mode, query: query, n: n,
                 kind: h.kind.rawValue, ref: String(h.refKey.prefix(8)),
                 disp: SearchFeatureRow.percent(h.score),
                 features: features[h.refKey] ?? "",
                 plates: SearchFeatureRow.plateHead(plates[h.refKey] ?? "", limit: 4),
-                title: String(h.title.prefix(24))))
+                title: String(h.title.prefix(24)),
+                ocr: ocrHeads[h.refKey] ?? ""))
+        }
+        for (kindName, itemKind) in [("photoRefs", ItemKind.photo), ("videoRefs", ItemKind.videoFrame)] {
+            let refs = rest.filter { $0.kind == itemKind }.map { String($0.refKey.prefix(8)) }
+            if !refs.isEmpty {
+                lines.append(SearchFeatureRow.bulkRow(sid: sid, from: Self.featureRowLimit + 1, mode: mode,
+                                                      query: query, n: n, kind: kindName, refs: refs))
+            }
         }
         let termList = terms.joined(separator: ",")
         let summary = "取证表[\(query)] 模式=\(mode) n=\(n) 词=\(termList)"

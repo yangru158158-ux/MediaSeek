@@ -36,9 +36,11 @@ DDL_FACE_DONE = "CREATE TABLE IF NOT EXISTS face_done(ref_key TEXT PRIMARY KEY)"
 # 与 VectorStore 各函数相同(逐条)。AppSelfText.markerHead = "智"、marker = "智搜"
 MARKER_HEAD = "智"
 MARKER = "智搜"
+# 批176:底部页签栏的三个词,三个都在也算 App 自身(人物归组 / 设置页没有「智搜」标题)
+TAB_BAR = ("搜索", "资料库", "设置")
 SQL_APP_SELF = """
 SELECT o.ref_key, o.text FROM ocr_text o
-WHERE o.text LIKE '%智%'
+WHERE (o.text LIKE '%智%' OR o.text LIKE '%资料库%')
   AND EXISTS (SELECT 1 FROM items i WHERE i.ref_key = o.ref_key AND i.kind IN ('photo', 'videoFrame'))
 """
 SQL_SEARCH = """
@@ -79,7 +81,8 @@ def split_speech(text):
 
 def is_app_self(ocr):
     """AppSelfText.isAppSelf 的同款:去掉所有空白再找 marker"""
-    return MARKER in "".join(ch for ch in ocr if not ch.isspace())
+    q = "".join(ch for ch in ocr if not ch.isspace())
+    return MARKER in q or all(m in q for m in TAB_BAR)
 
 
 def expect(cond, message):
@@ -255,25 +258,31 @@ add_photo(s, "G", [0.59, 0, 0], "搜智", "people")
 add_photo(s, "I", [0.58, 0, 0], "智者乐水", "outdoor, sky")
 add_photo(s, "D", [0.50, 0, 0], "10:02 车厢里的人群", "people, adult, crowd")
 add_photo(s, "E", [0.40, 0, 0], None, "people, adult, train_station")
+add_photo(s, "T", [0.95, 0, 0], "7:38 人物归组\n杨如 × 汉美 与其他人\n搜索 资料库 设置", "document, screenshot, people, adult")
+add_photo(s, "U", [0.35, 0, 0], "设置 无线局域网 蓝牙 搜索", "document, screenshot")
 add_video(s, "V", [[0.7, 0, 0], [0.65, 0, 0]], "〔语音〕\n我们今天聊聊智搜", "people, adult")
 add_video(s, "W", [[0.9, 0, 0], [0.8, 0, 0]], "10:23 智搜\n语义：鱼 花\n〔语音〕\n大家好", "document, screenshot")
 s.upsert_row("fileChunk", "F", 0, TEXT, [1.0, 0, 0])
 s.db.execute(SQL_SAVE_OCR, ("F", "#智搜校准数据 v3\n照片=13553"))
-all_refs = ["A", "A2", "B", "C", "G", "I", "D", "E", "V", "W", "F"]
+all_refs = ["A", "A2", "B", "C", "G", "I", "D", "E", "V", "W", "F", "T", "U"]
 
 # 1. 认得出谁
 s.clock += 10
-expect(s.app_self_refs() == {"A", "A2", "B", "W"},
-       "App 自身 = 三张结果页截图 + 结果页录屏(实际:%s)" % s.app_self_refs())
+expect(s.app_self_refs() == {"A", "A2", "B", "W", "T"},
+       "App 自身 = 三张结果页截图 + 结果页录屏 + 人物归组页截图(实际:%s)" % s.app_self_refs())
+
+# 1b. 批176:页签栏三个词都在 = App 自身(人物归组页);系统设置页只有「设置」「搜索」,缺「资料库」不算
+expect("T" in s.app_self_refs() and "U" not in s.app_self_refs(),
+       "页签栏「搜索 资料库 设置」都在才算;缺一个不算(实际:%s)" % sorted(s.app_self_refs()))
 
 # 2. SigLIP 检索:照片类行里没有它们,真照片按分数照常排
-expect(s.search(CLIP, ["photo"], Q, 50, 0.0) == ["C", "G", "I", "D", "E"],
-       "search 跳过三张结果页截图(实际:%s)" % s.search(CLIP, ["photo"], Q, 50, 0.0))
+expect(s.search(CLIP, ["photo"], Q, 50, 0.0) == ["C", "G", "I", "D", "E", "U"],
+       "search 跳过三张结果页截图和人物归组页截图(实际:%s)" % s.search(CLIP, ["photo"], Q, 50, 0.0))
 # 视频帧:录屏跳过,只是语音里提到名字的照常
 expect(s.search(CLIP, ["videoFrame"], Q, 50, 0.0) == ["V", "V"], "视频帧:录屏跳过,语音转写里提到不算")
 # 截图分块行(同一个 ref)一并跳过
 expect(s.search(CLIP, ["photoTile"], Q, 50, 0.0) == [], "截图分块行一并跳过")
-expect(s.search(CLIP, ["photo", "photoTile"], Q, 50, 0.0) == ["C", "G", "I", "D", "E"], "照片 + 分块一起查也没有它")
+expect(s.search(CLIP, ["photo", "photoTile"], Q, 50, 0.0) == ["C", "G", "I", "D", "E", "U"], "照片 + 分块一起查也没有它")
 # 导入的文件不算(只认照片 / 视频帧):文字空间里照常
 expect(s.search(TEXT, ["fileChunk"], Q, 50, 0.0) == ["F"], "导入文件里写了「智搜」不算,文件检索照常")
 # 结果内限定照旧
@@ -281,7 +290,7 @@ expect(s.search(CLIP, ["photo"], Q, 50, 0.0, among={"A", "D", "E"}) == ["D", "E"
 
 # 3. 相对分检索同样跳过
 rel = s.search_relative(CLIP, ["photo"], Q, [[1.0, 0, 0], [0, 1.0, 0]], 0.0, -1e9)
-expect(sorted(rel) == ["C", "D", "E", "G", "I"], "searchRelative 跳过三张结果页截图(实际:%s)" % sorted(rel))
+expect(sorted(rel) == ["C", "D", "E", "G", "I", "U"], "searchRelative 跳过三张结果页截图和人物归组页截图(实际:%s)" % sorted(rel))
 
 # 4. 标签牌:结果页截图的「people, adult」牌不再算
 labels = dict(s.all_photo_labels())
@@ -312,15 +321,15 @@ expect(kept_before == [] and kept_after == ["C", "G", "I"],
 s.clock += 0.1
 _ = s.app_self_refs()
 s.save_ocr("D", "10:50 智搜\n语义：人 火车")
-expect(s.app_self_refs() == {"A", "A2", "B", "W", "D"}, "saveOCR 之后集合立刻重算")
+expect(s.app_self_refs() == {"A", "A2", "B", "W", "T", "D"}, "saveOCR 之后集合立刻重算")
 expect("D" not in s.search(CLIP, ["photo"], Q, 50, 0.0), "刚存完 OCR 的 App 截图马上不进画面结果")
 
 # 8. 漏掉的写入路径(直接改库、没走 saveOCR):5 秒内还是旧集合,过了有效期重算
 _ = s.app_self_refs()
 s.db.execute("UPDATE ocr_text SET text = '智搜 设置' WHERE ref_key = 'C'")
-expect(s.app_self_refs() == {"A", "A2", "B", "W", "D"}, "有效期内的缓存不重算")
+expect(s.app_self_refs() == {"A", "A2", "B", "W", "T", "D"}, "有效期内的缓存不重算")
 s.clock += CACHE_TTL + 0.1
-expect(s.app_self_refs() == {"A", "A2", "B", "W", "D", "C"}, "过了 5 秒有效期重算,新写进来的认出来")
+expect(s.app_self_refs() == {"A", "A2", "B", "W", "T", "D", "C"}, "过了 5 秒有效期重算,新写进来的认出来")
 
 # 9. 删图:items 与 ocr_text 一起删,集合跟着变
 _ = s.app_self_refs()

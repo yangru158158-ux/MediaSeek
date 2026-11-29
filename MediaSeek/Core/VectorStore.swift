@@ -484,10 +484,11 @@ final class VectorStore {
     private func appSelfRefsLocked() -> Set<String> {
         if let c = appSelfCache, Date().timeIntervalSince(c.at) < Self.appSelfCacheTTL { return c.refs }
         var refs: Set<String> = []
-        // 这条查询失败(语句有 Python 同构模拟,理论上不会)也不能拦住检索:当成没有 App 自身图
+        // 这条查询失败(语句有 Python 同构模拟,理论上不会)也不能拦住检索:当成没有 App 自身图。
+        // 预筛两支:标题「智」(搜索页)或页签栏的「资料库」(批176:人物归组 / 设置页没有「智搜」标题)
         if db != nil, let stmt = try? prepare("""
                 SELECT o.ref_key, o.text FROM ocr_text o
-                WHERE o.text LIKE '%\(AppSelfText.markerHead)%'
+                WHERE (o.text LIKE '%\(AppSelfText.markerHead)%' OR o.text LIKE '%\(AppSelfText.tabBarKey)%')
                   AND EXISTS (SELECT 1 FROM items i WHERE i.ref_key = o.ref_key AND i.kind IN ('photo', 'videoFrame'))
                 """) {
             defer { sqlite3_finalize(stmt) }

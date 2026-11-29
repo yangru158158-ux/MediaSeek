@@ -1,8 +1,8 @@
 import Foundation
 
-// 批175:搜索取证表的行格式断言——Windows 本机 swiftc 可跑(只依赖 Foundation)。
+// 批175 / 176:搜索取证表的行格式断言——Windows 本机 swiftc 可跑(只依赖 Foundation)。
 // 取证表是给离线分析用的 TSV:字段里不能混进制表符 / 换行,否则一张表就错列;
-// 数字取自 TestFlight 3 (34) 装机日志里「阳光 沙滩」三种写法的真实读数。
+// 数字取自 TestFlight 3 (34) / 3 (35) 装机日志与取证表里「汽车 海滩」「阳光 沙滩」的真实读数。
 
 @main
 enum SearchFeatureRowTest {
@@ -11,6 +11,10 @@ enum SearchFeatureRowTest {
 
     private static func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
         if condition() { passed += 1 } else { failed.append(message) }
+    }
+
+    private static func cols(_ row: String) -> [Substring] {
+        row.split(separator: "\t", omittingEmptySubsequences: false)
     }
 
     static func main() {
@@ -41,26 +45,41 @@ enum SearchFeatureRowTest {
                && SearchFeatureRow.percent(0.0) == "0", "显示分 → 百分数")
 
         // 5. 整行:列数固定(与表头一致)、每个字段都清洗过
-        let headerCols = SearchFeatureRow.header.split(separator: "\t").count
+        let headerCols = cols(SearchFeatureRow.header)
+        let headerText = SearchFeatureRow.header
+        expect(headerCols.count == 12 && headerText.hasSuffix("\tocr\n"),
+               "表头 12 列,最后一列是 ocr(实际 \(headerCols.count))")
         let row = SearchFeatureRow.row(sid: "1700000000000", rank: 1, mode: "原生语义", query: "阳光 沙滩", n: 353,
                                        kind: "photo", ref: "2B93EE45", disp: "46",
                                        features: "阳光=0.143/1.3;沙滩=0.152/0.8",
-                                       plates: "people,adult", title: "标签牌(全部命中)\t夹了制表符")
-        let cols = row.split(separator: "\t", omittingEmptySubsequences: false)
-        expect(cols.count == headerCols && headerCols == 11, "一行 11 列,与表头一致(实际 \(cols.count) / \(headerCols))")
-        expect(cols[0] == "1700000000000" && cols[1] == "1" && cols[2] == "原生语义" && cols[3] == "阳光 沙滩"
-               && cols[4] == "353" && cols[5] == "photo" && cols[6] == "2B93EE45" && cols[7] == "46"
-               && cols[8] == "阳光=0.143/1.3;沙滩=0.152/0.8" && cols[9] == "people,adult"
-               && cols[10] == "标签牌(全部命中) 夹了制表符",
-               "各列内容与顺序: sid rank mode query n kind ref disp features plates title")
-        expect(!row.contains("\n") && SearchFeatureRow.header.hasSuffix("\n"), "行内不带换行,表头以换行结尾")
-        // features 为空(没有图片模型 / 不是照片)时这一列是空串,列数不变
+                                       plates: "people,adult", title: "标签牌(全部命中)\t夹了制表符",
+                                       ocr: "7:38 人物归组\n搜索 资料库 设置")
+        let c = cols(row)
+        expect(c.count == headerCols.count, "一行与表头列数相同(实际 \(c.count) / \(headerCols.count))")
+        expect(c[0] == "1700000000000" && c[1] == "1" && c[2] == "原生语义" && c[3] == "阳光 沙滩"
+               && c[4] == "353" && c[5] == "photo" && c[6] == "2B93EE45" && c[7] == "46"
+               && c[8] == "阳光=0.143/1.3;沙滩=0.152/0.8" && c[9] == "people,adult"
+               && c[10] == "标签牌(全部命中) 夹了制表符" && c[11] == "7:38 人物归组 搜索 资料库 设置",
+               "各列内容与顺序: sid rank mode query n kind ref disp features plates title ocr")
+        expect(!row.contains("\n") && headerText.hasSuffix("\n"), "行内不带换行,表头以换行结尾")
+        // features / plates / ocr 为空(没有图片模型 / 不是照片)时这些列是空串,列数不变
         let bare = SearchFeatureRow.row(sid: "1", rank: 2, mode: "裸搜", query: "阳光 沙滩", n: 27, kind: "file",
-                                        ref: "F", disp: "3", features: "", plates: "", title: "文件")
-        expect(bare.split(separator: "\t", omittingEmptySubsequences: false).count == 11, "空列也算一列(文件 / 视频结果)")
+                                        ref: "F", disp: "3", features: "", plates: "", title: "文件", ocr: "")
+        expect(cols(bare).count == 12, "空列也算一列(文件 / 视频结果)")
+
+        // 6. 批176 汇总行:第 from 名以后只记标识,一行一类;rank 一栏写「61+」,其余列空着、列数不变
+        let bulk = SearchFeatureRow.bulkRow(sid: "1795949708431", from: 61, mode: "原生语义", query: "汽车 海滩",
+                                            n: 677, kind: "photoRefs", refs: ["1EDC46E9", "A2", "B3"])
+        let b = cols(bulk)
+        expect(b.count == 12 && b[1] == "61+" && b[2] == "原生语义" && b[3] == "汽车 海滩" && b[4] == "677"
+               && b[5] == "photoRefs" && b[6] == "1EDC46E9,A2,B3" && b[7] == "" && b[11] == "",
+               "汇总行 12 列:rank=61+、kind=photoRefs、ref=逗号分隔的标识,其余列空")
+        expect(cols(SearchFeatureRow.bulkRow(sid: "1", from: 0, mode: "裸搜", query: "x y", n: 3,
+                                             kind: "videoRefs", refs: ["V1"]))[1] == "1+",
+               "from 不会写成 0+")
 
         if failed.isEmpty {
-            print("PASS: 搜索取证表行格式 \(passed) 项断言全部通过(单词特征 / 字段清洗 / 牌面 / 百分数 / 列数)")
+            print("PASS: 搜索取证表行格式 \(passed) 项断言全部通过(单词特征 / 字段清洗 / 牌面 / 百分数 / 列数 / 汇总行)")
         } else {
             print("FAIL: 搜索取证表行格式 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }

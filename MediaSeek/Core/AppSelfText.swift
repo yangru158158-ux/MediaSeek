@@ -8,22 +8,36 @@ import Foundation
 /// 其中 5 张是车厢 / 站台上的真人照。用户定了:「这个 App 自己界面的截图,一律不算画面搜索结果,
 /// 也不参与筛选」。
 ///
-/// 判定只看 OCR 正文里读不读得出 App 的名字——搜索页标题栏的「智搜」(SearchView 的 navigationTitle),
-/// 结果页 / 资料库 / 设置页顶上都有。排除在 VectorStore 里做(search / searchRelative / 标签牌),
-/// 文字通道不动:搜图里的字还能找到它。
+/// 判定看 OCR 正文里读不读得出本 App 界面的固定文字(去空白后找):
+/// - 搜索页标题栏的「智搜」(SearchView 的 navigationTitle);
+/// - 每页底部页签栏的「搜索」「资料库」「设置」三个都在(RootView 的 TabView)——批176 补:
+///   3 (35) 装机裸搜「人 火车」第一名是「人物归组」页的截图,那一页标题是「人物归组」不是「智搜」,
+///   只认「智搜」就漏了(资料库 / 人物归组 / 设置页同理)。
+/// 排除在 VectorStore 里做(search / searchRelative / 标签牌);文字通道不动:搜图里的字还能找到它。
 enum AppSelfText {
     /// App 的名字;App 改名时这里要跟着改
     static let marker = "智搜"
     /// SQL 预筛用的第一个字(LIKE '%…%',先把绝大多数行挡掉)
     static let markerHead = "智"
+    /// 底部页签栏的三个标签,三个都读到才算(App 改页签名时这里要跟着改)
+    static let tabBarMarkers = ["搜索", "资料库", "设置"]
+    /// 页签栏三个词里最少见的一个,SQL 预筛用
+    static let tabBarKey = "资料库"
 
-    /// 一行 OCR 正文是不是 App 自身的图:去掉所有空白再找 marker——Vision 会把两个字的标题
-    /// 读成两行,或中间夹空格。调用方只传 OCR 正文(VectorStore.splitSpeech 的 ocr 段):
-    /// 视频的语音转写里提到「智搜」不算
+    /// 一行 OCR 正文是不是 App 自身的图:去掉所有空白再找——Vision 会把两个字的标题读成两行,
+    /// 或中间夹空格。调用方只传 OCR 正文(VectorStore.splitSpeech 的 ocr 段):视频的语音转写里
+    /// 提到「智搜」不算
     static func isAppSelf(ocr: String) -> Bool {
-        var squashed = ""
-        squashed.reserveCapacity(ocr.count)
-        for ch in ocr where !ch.isWhitespace { squashed.append(ch) }
-        return squashed.contains(marker)
+        let squashed = squash(ocr)
+        if squashed.contains(marker) { return true }
+        return tabBarMarkers.allSatisfy { squashed.contains($0) }
+    }
+
+    /// 去掉所有空白(空格 / 换行 / 制表符 / 全角空格……)
+    static func squash(_ text: String) -> String {
+        var out = ""
+        out.reserveCapacity(text.count)
+        for ch in text where !ch.isWhitespace { out.append(ch) }
+        return out
     }
 }
