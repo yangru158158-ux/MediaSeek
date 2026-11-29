@@ -20,6 +20,13 @@ import Accelerate
 /// 「vehicle」认不认自行车(用户口径:鹈鹕骑自行车算车,可它那块对「汽车」只有 0.121),都要量。
 /// ②空白块不嵌图(TileGeometry.blankStats),省时间。
 ///
+/// 批169(3 (28) 装机数据之后的第三轮):字族——与原词同一个尾字的中文名各问一条(搜「汽车」时问
+/// 自行车 / 摩托车 / 公交车 / 卡车 / 火车…短名在前,共 30 条)。3 (28) 实测:英文提示语压不住截图的抬升(无汽车
+/// 截图对 car 的最高块 0.132,有汽车的 0.139),vehicle 不认自行车(鹈鹕块 0.099,低于无汽车截图的 0.119);
+/// 中文「汽车」这条倒分得开(真汽车 0.152~0.167、有汽车缩略图的截图 0.143、无汽车截图 ≤0.127)。
+/// 用户口径是「鹈鹕骑自行车就是车」,所以要直接问「自行车」。另加族里牌命中最多的两个名字各两张带牌参照。
+/// 3 (28) 实测每块嵌图独占时也是 166~167 毫秒,一张图约 1.7 秒——正式版不能在搜索路径上现算。
+///
 /// 怎么跑:搜索返回之后在后台任务里跑,不挡搜索;图像塔没挂就按需挂(冷启动约 13 秒);嵌图走
 /// IndexingCoordinator.embedWithANERetry(与索引同一个 ANE 闸 + 一次超时重试),逐块串行;
 /// 同一次进程里同一 (ref, 提示语组) 只量一次。链路与索引时一致:取图 → 缩到 320 → 嵌图(向量已归一化)→ 点积。
@@ -28,8 +35,12 @@ enum TileProbe {
     static let tileSide = 320
     /// 取图上限:块要够 320 像素用,1536 够了(索引取 2048 是为了 OCR / 人脸)
     static let loadMaxPixel: CGFloat = 1536
-    /// 一次搜索最多量几张(结果 + 被剔 + 参照)
-    static let maxTargets = 8
+    /// 一次搜索最多量几张(结果 + 被剔 + 参照 + 字族参照;批169 由 8 提到 14)
+    static let maxTargets = 14
+    /// 每个字族最多取几个名字的参照照片(按牌命中数排)
+    static let familyRefNames = 2
+    /// 每个族名取几张参照
+    static let familyRefsPerName = 2
     /// 空白判定用的小缓冲边长(每块先缩成 probeSide×probeSide 再算标准差)
     static let probeSide = 16
 
@@ -55,12 +66,35 @@ enum TileProbe {
     private static let state = State()
 
     static func run(query: String, targets: [Target], prompts: [Prompt],
+                    families: [(word: String, names: [String])] = [], store: VectorStore? = nil,
                     models: ModelManager, photo: PhotoLibraryService, siglip: SigLIPEmbedder) async {
         let signature = prompts.map { $0.label }.joined(separator: " ")
         guard !signature.isEmpty, !targets.isEmpty else { return }
+        // 字族参照(批169):族里牌命中最多的两个名字,各取两张带牌照片——给族内各词的块分数一个参照带。
+        // 在后台算(全表牌 × 族名逐个匹配),不占搜索
+        var allTargets = targets
+        if !families.isEmpty, let rows = try? store?.allPhotoLabels() {
+            let known = Set(targets.map { $0.key })
+            for fam in families {
+                var hits: [(name: String, refs: [String])] = []
+                for name in fam.names {
+                    let tokens = QueryUnderstanding.labelTokens(name)
+                    var refs: [String] = []
+                    for r in rows where QueryUnderstanding.labelTokensMatchCount(tokens, r.title) > 0 {
+                        refs.append(r.refKey)
+                    }
+                    if !refs.isEmpty { hits.append((name, refs)) }
+                }
+                for h in hits.sorted(by: { $0.refs.count > $1.refs.count }).prefix(familyRefNames) {
+                    for ref in h.refs.prefix(familyRefsPerName) where !known.contains(ref) {
+                        allTargets.append(Target(key: ref, role: "参照·\(h.name)", db: [:]))
+                    }
+                }
+            }
+        }
         var pending: [Target] = []
         state.lock.lock()
-        for t in targets.prefix(maxTargets) {
+        for t in allTargets.prefix(maxTargets) {
             let k = t.key + "|" + signature
             if !state.measured.contains(k), !state.running.contains(k) {
                 state.running.insert(k)

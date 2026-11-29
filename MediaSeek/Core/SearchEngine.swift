@@ -1148,6 +1148,7 @@ final class SearchEngine {
                             // 「vehicle 认不认自行车」。只用中文原词的结果(3 (27)):真汽车块 0.152~0.167、
                             // 有汽车缩略图的截图 0.143、没有汽车但带字的截图 0.123、自行车 0.121
                             var probePrompts: [TileProbe.Prompt] = []
+                            var probeFamilies: [(word: String, names: [String])] = []
                             for w in hardWords {
                                 // 中文提示语一律走原生模板(与搜索里中文词的问法相同)
                                 probePrompts.append(TileProbe.Prompt(
@@ -1161,10 +1162,28 @@ final class SearchEngine {
                                             label: zh, query: QueryUnderstanding.nativeSiglipQuery(zh)))
                                     }
                                 }
+                                // 字族(批169):与原词同一个尾字的中文名各问一条——用户口径「鹈鹕骑自行车就是车啦」,
+                                // 搜「汽车」时截图里有自行车 / 摩托车 / 公交车…都算「车」。3 (28) 实测:vehicle
+                                // 不认自行车(鹈鹕块 0.099,低于无汽车截图的 0.119),要直接问「自行车」才知道
+                                if w.count >= 2, let tail = w.last, !tail.isASCII {
+                                    // 短名在前(卡车 / 火车…比「一级方程式赛车」更基础),上限 30 = 三字及以下的全部
+                                    let names = Array(Set(LabelZh.zh.values.filter {
+                                        $0.hasSuffix(String(tail)) && $0 != w
+                                    }).sorted(by: { $0.count != $1.count ? $0.count < $1.count : $0 < $1 }).prefix(30))
+                                    if !names.isEmpty {
+                                        probeFamilies.append((word: w, names: names))
+                                        for name in names {
+                                            probePrompts.append(TileProbe.Prompt(
+                                                label: "\(w)·族\(name)", query: QueryUnderstanding.nativeSiglipQuery(name)))
+                                        }
+                                    }
+                                }
                             }
                             let probeQuery = query, probeModels = models, probePhoto = photo, probeSiglip = siglip
+                            let probeStore = store
                             Task.detached(priority: .utility) {
                                 await TileProbe.run(query: probeQuery, targets: probeTargets, prompts: probePrompts,
+                                                    families: probeFamilies, store: probeStore,
                                                     models: probeModels, photo: probePhoto, siglip: probeSiglip)
                             }
                         }
