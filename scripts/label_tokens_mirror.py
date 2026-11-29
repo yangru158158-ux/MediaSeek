@@ -535,6 +535,24 @@ expect(concept_screenshot_suppressible(_kitchen, "厨房") and concept_screensho
        and not should_suppress_screenshot_hit(_kitchen, None, 0.144, _strong_line),
        "语义:精选接截图抑制:厨房 / 猫 / 汽车适用;房源类截图对厨房、猫都剔除;牌上有 kitchen / cat 的不剔;无牌的不剔")
 
+
+def should_suppress_refine_screenshot_hit(plate):
+    """批165:精选档(SigLIP 分数最高的一批)用的截图抑制(Swift 同构),比弱档那条收窄——
+    只剔「整张图只认出纸面」的截图牌:牌上除截图族(document / screenshot / text 这类)什么都没有。
+    3 (24) 装机:语义:汽车 海滩 4 张变 1 张(精选档用弱档那条,带画面内容的截图也被剔)"""
+    if plate is None or not is_screenshot_plate(plate):
+        return False
+    return all((not w) or w in SCREENSHOT_FAMILY for w in re.split(r"[, ]+", plate.lower()))
+
+
+expect(should_suppress_refine_screenshot_hit("document,screenshot")
+       and should_suppress_refine_screenshot_hit("Document, Screenshot, text")
+       and not should_suppress_refine_screenshot_hit("document,screenshot,machine")
+       and not should_suppress_refine_screenshot_hit("document,screenshot,sea")
+       and not should_suppress_refine_screenshot_hit(None)
+       and not should_suppress_refine_screenshot_hit("people,adult,plant"),
+       "精选档截图抑制:纯纸面牌(document+screenshot)剔除;带画面内容的截图牌、无牌、非截图牌都不剔")
+
 # ---- 批142:标签通道匹配级穷举 + 单元面(与 Swift 断言同集) ----
 # 第四十七批的两条穷举只断言「词集里有这个词」;牌能不能匹配上是另一段逻辑
 # (复合词自批126 起要求全部片段在词集)。Swift 侧探针实测:208 个复合键里

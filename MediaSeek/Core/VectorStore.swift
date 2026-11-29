@@ -996,6 +996,30 @@ final class VectorStore {
         return out
     } }
 
+    /// 批165 仪器:给定 ref 的文字开头(只取 OCR 段,不含语音段;换行压成空格,每条
+    /// 截前 maxChars 字;没有文字行的 ref 不出现在返回里)。IN 列表分片绑定,同上
+    func ocrSnippets(refKeys: [String], maxChars: Int) throws -> [String: String] { try serialized {
+        guard let db, !refKeys.isEmpty else { return [:] }
+        var out: [String: String] = [:]
+        for chunkStart in stride(from: 0, to: refKeys.count, by: 400) {
+            let part = Array(refKeys[chunkStart..<min(chunkStart + 400, refKeys.count)])
+            let marks = Array(repeating: "?", count: part.count).joined(separator: ",")
+            let stmt = try prepare("SELECT ref_key, text FROM ocr_text WHERE ref_key IN (\(marks))")
+            defer { sqlite3_finalize(stmt) }
+            for (i, id) in part.enumerated() {
+                sqlite3_bind_text(stmt, Int32(i + 1), id, -1, Self.transient)
+            }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let k = sqlite3_column_text(stmt, 0), let t = sqlite3_column_text(stmt, 1) else { continue }
+                let text = String(cString: t)
+                let ocr = Self.splitSpeech(text)?.ocr ?? text
+                let flat = ocr.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).joined(separator: " ")
+                out[String(cString: k)] = String(flat.prefix(maxChars))
+            }
+        }
+        return out
+    } }
+
     /// 重命名导入文件记录,并同步其可搜索的文件名
     func renameFile(id: String, newName: String) throws { try serialized {
         let stmt = try prepare("UPDATE files SET name = ? WHERE id = ?")

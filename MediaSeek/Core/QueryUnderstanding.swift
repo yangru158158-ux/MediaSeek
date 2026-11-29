@@ -486,6 +486,22 @@ enum QueryUnderstanding {
         return labelTokensMatchCount(tokens, plate) == 0
     }
 
+    /// 批165:精选档(某词 SigLIP 分数最高的一批,≥ 最高分×0.85)用的截图抑制,比上面
+    /// 弱档那条收窄——只剔「整张图只认出纸面」的:是截图牌,且牌上除了截图族
+    /// (document / screenshot / text 这类)什么都没有,即 Vision 在这张图上没认出
+    /// 任何画面内容。不直接用上面那条的原因:精选档的分数本就在该词最高分的
+    /// 85% 以上,「分数不到一档线 0.25×gate」在真机相册上拦不住任何东西(全库
+    /// 最高分不到 0.23),等于「只要是截图、牌上没这个词就剔」——3 (24) 装机:
+    /// 语义:汽车 海滩 原有 4 张全是只靠精选进的,按那条剔掉 3 张(汽车精选 62
+    /// 剔 33、海滩 78 剔 48),4 张变 1 张。牌上认出了别的画面的截图留给交集去
+    /// 判(两个词都进精选本身就是很强的条件);纯文字页(房源 / 文章类截图)在
+    /// 两个词上都拿高分靠的是读图里的字,这才是要拦的
+    static func shouldSuppressRefineScreenshotHit(_ plate: String?) -> Bool {
+        guard let plate, isScreenshotPlate(plate) else { return false }
+        return plate.lowercased().components(separatedBy: CharacterSet(charactersIn: ", "))
+            .allSatisfy { $0.isEmpty || screenshotFamily.contains($0) }
+    }
+
     /// 性别词对照(第五十批引入,第五十五批重标定):SigLIP 绝对分数区分
     /// 男女弱(0.08 地板男女同放行),相对差才可靠。对比串=文献标准形式
     /// 「a photo of a woman/man」,真实照片实测边距:女 +0.030~+0.049 /

@@ -468,6 +468,19 @@ enum QueryUnderstandingTest {
                && !QueryUnderstanding.shouldSuppressScreenshotHit(kitchenTokens, plate: nil,
                                                                 score: 0.144, strongLine: strongLine),
                "语义:精选接截图抑制:厨房 / 猫 / 汽车适用; 房源类截图(document+screenshot)对厨房、猫都剔除; 牌上有 kitchen / cat 的不剔; 无牌的不剔")
+        // 批165(3 (24) 装机:语义:汽车 海滩 由 4 张变 1 张——精选档里带画面内容的截图也被
+        // 弱档那条剔了:精选的分数本就在最高分的 85% 以上,「分数不到一档线」拦不住任何
+        // 东西):精选档改用收窄的判据——只剔「整张图只认出纸面」的牌(document+screenshot,
+        // 至多再加 text 这类截图族词);牌上认出了别的画面(machine / sea)的不剔;无牌
+        // 不剔;不是截图牌不剔。弱档那条(单字阶梯、整句路径)原样不动,上面批164 的
+        // 断言仍对它成立
+        expect(QueryUnderstanding.shouldSuppressRefineScreenshotHit("document,screenshot")
+               && QueryUnderstanding.shouldSuppressRefineScreenshotHit("Document, Screenshot, text")
+               && !QueryUnderstanding.shouldSuppressRefineScreenshotHit("document,screenshot,machine")
+               && !QueryUnderstanding.shouldSuppressRefineScreenshotHit("document,screenshot,sea")
+               && !QueryUnderstanding.shouldSuppressRefineScreenshotHit(nil)
+               && !QueryUnderstanding.shouldSuppressRefineScreenshotHit("people,adult,plant"),
+               "精选档截图抑制: 纯纸面牌(document+screenshot)剔除; 带画面内容的截图牌、无牌、非截图牌都不剔")
 
         // —— 全量标签词典回归(第四十七批):词典里每一个词都必须能工作 ——
         // 不是逐词救火:全部标签词(≈1566)做两个方向的穷尽断言——
@@ -608,7 +621,7 @@ enum QueryUnderstandingTest {
         expect(r1Mismatch.isEmpty && r1Checked > 3000,
                "R1 新判据与旧判据逐一相同(同名多键名以外的 \(r1Checked) 个词;不符: \(r1Mismatch))")
 
-        // 断言数口径:全文 expect 调用 140 项(另含 1 行函数定义,批94 增 5 批98 增 3
+        // 断言数口径:全文 expect 调用 141 项(另含 1 行函数定义,批94 增 5 批98 增 3
         // 批134 增 1 批142 增 15:匹配级穷举 1 + 整键/守卫/桥接/同名多键单元面 14;
         // 批142 二修增 4:短语里的多键名 2 + 盖不满/嵌套守卫 2;
         // 批143 净增 6:批134 护栏那条改写为 3 条(词表内的键不拆片段),另增
@@ -619,6 +632,7 @@ enum QueryUnderstandingTest {
         // 批163 增 4(R1 判据,同名多键名的精确词资格不再随启动变):9 个词 1 +
         //   全部同名多键名 1 + 真短语/单词直译/未收词 1 + 新旧判据穷举 1);
         // 批164 增 1(语义:多词里「精选」接截图抑制:厨房 / 猫 / 汽车的适用与剔除 1)
-        print("PASS: 查询理解 140 项确定性回归断言全部通过(含全量标签词典 \(LabelZh.zh.count) 词的词集穷尽与匹配级穷尽)")
+        // 批165 增 1(精选档截图抑制收窄:纯纸面牌剔除,带画面内容的不剔 1)
+        print("PASS: 查询理解 141 项确定性回归断言全部通过(含全量标签词典 \(LabelZh.zh.count) 词的词集穷尽与匹配级穷尽)")
     }
 }

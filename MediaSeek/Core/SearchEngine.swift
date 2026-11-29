@@ -831,6 +831,9 @@ final class SearchEngine {
                     var hardSets: [Set<String>] = []
                     var hardWords: [String] = []
                     var platesByRef: [String: String]? = nil
+                    // 批165:各精确词在精选里被截图抑制剔掉的(与 hardWords 同序),「交集被剔」
+                    // 日志用
+                    var refineDroppedByWord: [[(ref: String, score: Float)]] = []
                     // 批116仪器:逐词类型+命中数(用户要求:词是什么类型、
                     // 中间过程各命中几个、最后交集几个——中间过程透明化)
                     var wordDiag: [String] = []
@@ -911,8 +914,13 @@ final class SearchEngine {
                             // 线 → 不并入精选。SigLIP2 会读图里的照片和字,房源 / 文章类
                             // 截图对「厨房」「汽车」这类概念词能拿到接近真照片的分数,两个
                             // 词的精选都进了,交集里就成了「同时满足」的假命中。此前全 App
-                            // 只有另两处接了这道抑制,这里漏着
+                            // 只有另两处接了这道抑制,这里漏着。批165 收窄(3 (24) 装机:语义:汽车
+                            // 海滩 原有 4 张全是只靠精选进的,按弱档那条剔掉 3 张——精选档的
+                            // 分数本就在最高分的 85% 以上,「不到一档线」拦不住任何东西,等于
+                            // 只要是截图就剔):精选档只剔「整张图只认出纸面」的截图牌
+                            // (shouldSuppressRefineScreenshotHit),牌上认出了别的画面的留给交集去判
                             var refineSuppressed = 0
+                            var refineDropped: [(ref: String, score: Float)] = []
                             let wordTokens = QueryUnderstanding.labelTokens(t)
                             let suppressScreenshots = QueryUnderstanding.conceptScreenshotSuppressible(wordTokens, query: t)
                             if suppressScreenshots, platesByRef == nil {
@@ -927,13 +935,11 @@ final class SearchEngine {
                                     limit: topK, minScore: exempt ? 0.04 : 0.08 * gate, among: among))
                                 let wb = wh.first?.score ?? 0
                                 let line = wb >= 0.13 * gate ? wb * 0.85 : wb * 0.95
-                                let refineStrongLine: Float = 0.25 * gate   // 语义: 前缀的一档线
                                 for hh in wh where hh.score >= line {
                                     if suppressScreenshots,
-                                       QueryUnderstanding.shouldSuppressScreenshotHit(
-                                        wordTokens, plate: platesByRef?[hh.refKey] ?? nil,
-                                        score: hh.score, strongLine: refineStrongLine) {
+                                       QueryUnderstanding.shouldSuppressRefineScreenshotHit(platesByRef?[hh.refKey] ?? nil) {
                                         refineSuppressed += 1
+                                        refineDropped.append((ref: hh.refKey, score: hh.score))
                                         continue
                                     }
                                     refineCount += h.insert(hh.refKey).inserted ? 1 : 0
@@ -941,6 +947,7 @@ final class SearchEngine {
                             }
                             let suppressedNote = refineSuppressed > 0 ? "(剔截图\(refineSuppressed))" : ""
                             preciseSets.append(h)
+                            refineDroppedByWord.append(refineDropped)
                             wordDiag.append(isPlace
                                 ? "\(t)=精确·地名∪名\(namingCount)∪精\(refineCount)\(suppressedNote):\(h.count)"
                                 : "\(t)=精确·牌\(labelCount)∪名\(namingCount)∪精\(refineCount)\(suppressedNote):\(h.count)")
@@ -1031,6 +1038,42 @@ final class SearchEngine {
                             IndexingCoordinator.DiagLog.shared.event(
                                 "交集证据[\(query)] \(ref.prefix(8)) \(parts.joined(separator: " ")) "
                                 + "分=\(sigMin[ref] ?? 0) 牌=\((plates[ref] ?? "").prefix(70))")
+                        }
+                    }
+                    // 批165 仪器:「交集被剔」——某个精确词的精选里有它,只因「整张图只认出
+                    // 纸面」被剔,而它对其余每个词都成立(不剔的话它就在结果里)。记被剔的
+                    // 那个词与分数、其余词是牌还是精、牌面、文字里有没有各个词(只看字面)、
+                    // 文字开头——装机核对「该不该剔」靠它(防刷日志:每次搜索最多 8 行)
+                    if aKeys != nil, !refineDroppedByWord.isEmpty {
+                        var droppedCandidates: [(word: Int, ref: String, score: Float)] = []
+                        for (di, dlist) in refineDroppedByWord.enumerated() {
+                            for d in dlist {
+                                var inOthers = sigWords.isEmpty ? true : (bKeys ?? []).contains(d.ref)
+                                for (dj, s) in preciseSets.enumerated() where dj != di && !s.contains(d.ref) {
+                                    inOthers = false
+                                }
+                                if inOthers {
+                                    droppedCandidates.append((word: di, ref: d.ref, score: d.score))
+                                }
+                            }
+                        }
+                        if !droppedCandidates.isEmpty {
+                            if platesByRef == nil { platesByRef = Self.plateMap(store) }
+                            let droppedPlates = platesByRef ?? [:]
+                            let droppedOCR = (try? store.ocrSnippets(
+                                refKeys: droppedCandidates.map { $0.ref }, maxChars: 40)) ?? [:]
+                            for d in droppedCandidates.prefix(8) {
+                                var otherParts: [String] = []
+                                for (dj, w) in hardWords.enumerated() where dj != d.word {
+                                    otherParts.append("\(w)=" + (hardSets[dj].contains(d.ref) ? "牌" : "精"))
+                                }
+                                let ocr = droppedOCR[d.ref] ?? ""
+                                let mentioned = words.filter { ocr.contains($0) }.joined(separator: ",")
+                                IndexingCoordinator.DiagLog.shared.event(
+                                    "交集被剔[\(query)] \(d.ref.prefix(8)) \(hardWords[d.word])=剔 "
+                                    + "\(otherParts.joined(separator: " ")) 分=\(d.score) 含=\(mentioned) "
+                                    + "牌=\((droppedPlates[d.ref] ?? "").prefix(70)) 文=\(ocr)")
+                            }
                         }
                     }
                     hits = result.map { ref -> SearchHit in
