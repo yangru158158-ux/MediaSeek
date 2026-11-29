@@ -834,6 +834,9 @@ final class SearchEngine {
                     // 批165:各精确词的精选候选全名单(分数 ≥ 该词精选线的全部,含被截图抑制剔掉的;
                     // refKey → 该词 SigLIP 分数),与 hardWords 同序,「交集被剔」日志用
                     var refineBands: [[String: Float]] = []
+                    // 批166:各精确词的精选线(该词最高分 best、精选线 line),与 hardWords 同序,
+                    // 「精选线」日志用——离线模拟任何分数线规则都靠它
+                    var refineTops: [(best: Float, line: Float)] = []
                     // 批116仪器:逐词类型+命中数(用户要求:词是什么类型、
                     // 中间过程各命中几个、最后交集几个——中间过程透明化)
                     var wordDiag: [String] = []
@@ -921,6 +924,8 @@ final class SearchEngine {
                             // (shouldSuppressRefineScreenshotHit),牌上认出了别的画面的留给交集去判
                             var refineSuppressed = 0
                             var refineBand: [String: Float] = [:]
+                            var bandBest: Float = 0
+                            var bandLine: Float = 0
                             let wordTokens = QueryUnderstanding.labelTokens(t)
                             let suppressScreenshots = QueryUnderstanding.conceptScreenshotSuppressible(wordTokens, query: t)
                             if suppressScreenshots, platesByRef == nil {
@@ -935,6 +940,8 @@ final class SearchEngine {
                                     limit: topK, minScore: exempt ? 0.04 : 0.08 * gate, among: among))
                                 let wb = wh.first?.score ?? 0
                                 let line = wb >= 0.13 * gate ? wb * 0.85 : wb * 0.95
+                                bandBest = wb
+                                bandLine = line
                                 for hh in wh where hh.score >= line {
                                     refineBand[hh.refKey] = hh.score
                                     if suppressScreenshots,
@@ -948,6 +955,7 @@ final class SearchEngine {
                             let suppressedNote = refineSuppressed > 0 ? "(剔截图\(refineSuppressed))" : ""
                             preciseSets.append(h)
                             refineBands.append(refineBand)
+                            refineTops.append((best: bandBest, line: bandLine))
                             wordDiag.append(isPlace
                                 ? "\(t)=精确·地名∪名\(namingCount)∪精\(refineCount)\(suppressedNote):\(h.count)"
                                 : "\(t)=精确·牌\(labelCount)∪名\(namingCount)∪精\(refineCount)\(suppressedNote):\(h.count)")
@@ -1024,51 +1032,87 @@ final class SearchEngine {
                     }
                     // 批164 仪器:有精确词参与、交集很小(≤8 张)时,列出每张是怎么进来的
                     // ——各精确词是有硬证据(牌 / 命名 / GPS,记「牌」)还是只靠精选(记「精」),
-                    // SigLIP 词记「图」——连同它的分数和牌面。「同时满足」的成员本该有硬
-                    // 证据;装机核对假命中(如 房源截图)靠这一行。交集大时不记(防刷日志)
-                    if aKeys != nil, !result.isEmpty, result.count <= 8 {
-                        if platesByRef == nil { platesByRef = Self.plateMap(store) }
-                        let plates = platesByRef ?? [:]
-                        for ref in result.sorted(by: { (sigMin[$0] ?? 0) > (sigMin[$1] ?? 0) }) {
-                            var parts: [String] = []
-                            for (i, w) in hardWords.enumerated() {
-                                parts.append("\(w)=" + (hardSets[i].contains(ref) ? "牌" : "精"))
-                            }
-                            for w in sigWords { parts.append("\(w)=图") }
-                            IndexingCoordinator.DiagLog.shared.event(
-                                "交集证据[\(query)] \(ref.prefix(8)) \(parts.joined(separator: " ")) "
-                                + "分=\(sigMin[ref] ?? 0) 牌=\((plates[ref] ?? "").prefix(70))")
-                        }
-                    }
-                    // 批165 仪器:「交集被剔」——每个精确词的精选候选里都有它(分数 ≥ 各词的精选
-                    // 线,两个词都「很像」),它却不在结果里 = 有词把它当「整张图只认出纸面」的截图
-                    // 剔了(常常每个词里都被剔)。首版(3 (25))的条件要求它还在别的词的最终名单
-                    // 里,这种两边都剔的正好漏掉——语义:汽车 海滩 原有 4 张里没回来的那张就没记上。
-                    // 记它对各词是牌 / 精 / 剔(分数)、牌面、文字里有没有各个词(只看字面)、文字
-                    // 开头——装机核对「该不该剔」靠它。只在全精确(词间交集)形态记,每次搜索最多 8 行
+                    // SigLIP 词记「图」。「同时满足」的成员本该有硬证据;装机核对假命中
+                    // (如 房源截图)靠这一行。交集大时不记(防刷日志)
+                    // 批166 再加三样(3 (25) 装机:语义:汽车 海滩 3 张全靠精选,最低分 0.127~0.137
+                    // 挤在一起,分不开「有汽车的」和「没汽车的」):①每个词各自的精选分数与名次
+                    // (精0.142#7/62);②每个词各自的相对分 z——这个词在该照片自己的 66 个参照分
+                    // 里有多突出,与单字路径同一个 searchRelative(批152 数据:绝对分在真机相册上
+                    // 分不开真伪,相对分分得开),只对这些 ref 算;③文字开头与文字里字面出现的
+                    // 各个词。另记一行「精选线[词]」(各词最高分 / 精选线 / 候选数)——离线模拟
+                    // 任何「分数线」规则都够用。「交集被剔」(批165;每个词的精选候选里都有、却
+                    // 不在结果里的,多半是两边都被截图抑制剔了)同一格式。两类各最多 8 行
+                    var evidenceDropped: [String] = []
                     if aKeys != nil, sigWords.isEmpty, refineBands.count >= 2 {
                         var commonBand = Set(refineBands[0].keys)
                         for band in refineBands.dropFirst() { commonBand.formIntersection(band.keys) }
-                        let droppedAll = commonBand.filter { !result.contains($0) }
+                        evidenceDropped = commonBand.filter { !result.contains($0) }
                             .sorted { (refineBands[0][$0] ?? 0) > (refineBands[0][$1] ?? 0) }
-                        if !droppedAll.isEmpty {
-                            if platesByRef == nil { platesByRef = Self.plateMap(store) }
-                            let droppedPlates = platesByRef ?? [:]
-                            let droppedOCR = (try? store.ocrSnippets(
-                                refKeys: Array(droppedAll.prefix(8)), maxChars: 40)) ?? [:]
-                            for ref in droppedAll.prefix(8) {
-                                var statusParts: [String] = []
-                                for (j, w) in hardWords.enumerated() {
-                                    if hardSets[j].contains(ref) { statusParts.append("\(w)=牌") }
-                                    else if preciseSets[j].contains(ref) { statusParts.append("\(w)=精") }
-                                    else { statusParts.append("\(w)=剔\(refineBands[j][ref] ?? 0)") }
+                    }
+                    let evidenceKept: [String] = (aKeys != nil && !result.isEmpty && result.count <= 8)
+                        ? result.sorted { (sigMin[$0] ?? 0) > (sigMin[$1] ?? 0) } : []
+                    let evidenceDroppedTop = Array(evidenceDropped.prefix(8))
+                    if !evidenceKept.isEmpty || !evidenceDroppedTop.isEmpty {
+                        if platesByRef == nil { platesByRef = Self.plateMap(store) }
+                        let evPlates = platesByRef ?? [:]
+                        let evRefs = evidenceKept + evidenceDroppedTop
+                        let evOCR = (try? store.ocrSnippets(refKeys: evRefs, maxChars: 40)) ?? [:]
+                        var evZ: [[String: Float]] = []
+                        if let refVectors = try? relativeReferenceVectors(siglip) {
+                            for w in hardWords {
+                                var zByRef: [String: Float] = [:]
+                                if let qw = try? siglip.embedQuery(Self.siglipQuery(w, nativeZh: nativeZh)),
+                                   let rows = try? store.searchRelative(
+                                    space: siglip.space, kinds: [.photo], query: qw, refs: refVectors,
+                                    limit: max(topK, evRefs.count), minAbs: -1,
+                                    minZ: -Float.greatestFiniteMagnitude, only: evRefs) {
+                                    for r in rows { zByRef[r.hit.refKey] = r.z }
                                 }
-                                let ocr = droppedOCR[ref] ?? ""
-                                let mentioned = words.filter { ocr.contains($0) }.joined(separator: ",")
-                                IndexingCoordinator.DiagLog.shared.event(
-                                    "交集被剔[\(query)] \(ref.prefix(8)) \(statusParts.joined(separator: " ")) "
-                                    + "含=\(mentioned) 牌=\((droppedPlates[ref] ?? "").prefix(70)) 文=\(ocr)")
+                                evZ.append(zByRef)
                             }
+                        }
+                        let evWordParts: (String) -> String = { ref in
+                            var parts: [String] = []
+                            for (j, w) in hardWords.enumerated() {
+                                if hardSets[j].contains(ref) {
+                                    parts.append("\(w)=牌")
+                                } else if let s = refineBands[j][ref] {
+                                    let rank = refineBands[j].values.filter { $0 > s }.count + 1
+                                    var zText = ""
+                                    if evZ.count == hardWords.count, let z = evZ[j][ref] {
+                                        zText = String(format: " z%.2f", Double(z))
+                                    }
+                                    parts.append("\(w)=\(preciseSets[j].contains(ref) ? "精" : "剔")"
+                                        + String(format: "%.3f", Double(s)) + "#\(rank)/\(refineBands[j].count)\(zText)")
+                                } else {
+                                    parts.append("\(w)=" + (preciseSets[j].contains(ref) ? "名" : "无"))
+                                }
+                            }
+                            for w in sigWords { parts.append("\(w)=图") }
+                            return parts.joined(separator: " ")
+                        }
+                        let evTail: (String) -> String = { ref in
+                            let ocr = evOCR[ref] ?? ""
+                            let mentioned = words.filter { ocr.contains($0) }.joined(separator: ",")
+                            return "含=\(mentioned) 牌=\((evPlates[ref] ?? "").prefix(70)) 文=\(ocr)"
+                        }
+                        for ref in evidenceKept {
+                            IndexingCoordinator.DiagLog.shared.event(
+                                "交集证据[\(query)] \(ref.prefix(8)) \(evWordParts(ref)) 分=\(sigMin[ref] ?? 0) \(evTail(ref))")
+                        }
+                        for ref in evidenceDroppedTop {
+                            IndexingCoordinator.DiagLog.shared.event(
+                                "交集被剔[\(query)] \(ref.prefix(8)) \(evWordParts(ref)) \(evTail(ref))")
+                        }
+                        if refineTops.count == hardWords.count, !hardWords.isEmpty {
+                            var lineParts: [String] = []
+                            for (j, w) in hardWords.enumerated() {
+                                lineParts.append("\(w) 最高=" + String(format: "%.3f", Double(refineTops[j].best))
+                                    + " 线=" + String(format: "%.3f", Double(refineTops[j].line))
+                                    + " 候选=\(refineBands[j].count)")
+                            }
+                            IndexingCoordinator.DiagLog.shared.event(
+                                "精选线[\(query)] " + lineParts.joined(separator: " | "))
                         }
                     }
                     hits = result.map { ref -> SearchHit in

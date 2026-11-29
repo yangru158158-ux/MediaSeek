@@ -425,9 +425,11 @@ final class VectorStore {
     /// 依据=批152 装机数据(66 词 × 13553 张):绝对分在真实相册上分不开真伪——真命中九成
     /// 落在 0.07~0.157;同一个词在「这张照片自己的分数分布」里有多突出,分得开得多
     /// (同精度 86% 下召回 4.7% → 20.1%)。参照词的个数、阈值都跟着那份数据走,改词表要重量。
-    /// 只给 minAbs 以上的行算参照分;不落库、不改索引
+    /// 只给 minAbs 以上的行算参照分;不落库、不改索引。
+    /// 批166 仪器参数 only:给了就只算这些 ref 的 z(语义:交集取证用,十来张图 × 66 个参照分,
+    /// 开销可忽略);不给 = 全库,其余调用点的行为不变
     func searchRelative(space: String, kinds: [ItemKind], query: [Float], refs: [Float],
-                        limit: Int, minAbs: Float, minZ: Float) throws -> [(hit: SearchHit, z: Float)] { try serialized {
+                        limit: Int, minAbs: Float, minZ: Float, only: [String]? = nil) throws -> [(hit: SearchHit, z: Float)] { try serialized {
         guard let db, !query.isEmpty, !refs.isEmpty, refs.count % query.count == 0 else { return [] }
         let dim = query.count
         let refCount = refs.count / dim
@@ -438,14 +440,23 @@ final class VectorStore {
             refRows.append(Array(refs[(i * dim)..<((i + 1) * dim)]))
         }
         let ph = kinds.map { _ in "?" }.joined(separator: ",")
+        var scope = ""
+        if let only, !only.isEmpty {
+            scope = " AND ref_key IN (\(Array(repeating: "?", count: only.count).joined(separator: ",")))"
+        }
         let stmt = try prepare("""
         SELECT kind, ref_key, frame_index, title, created_at, dim, vec, color
-        FROM items WHERE space = ? AND kind IN (\(ph))
+        FROM items WHERE space = ? AND kind IN (\(ph))\(scope)
         """)
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, space, -1, Self.transient)
         for (i, k) in kinds.enumerated() {
             sqlite3_bind_text(stmt, Int32(i + 2), k.rawValue, -1, Self.transient)
+        }
+        if let only {
+            for (i, id) in only.enumerated() {
+                sqlite3_bind_text(stmt, Int32(kinds.count + 2 + i), id, -1, Self.transient)
+            }
         }
         var out: [(hit: SearchHit, z: Float)] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
