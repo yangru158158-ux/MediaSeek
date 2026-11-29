@@ -680,7 +680,9 @@ final class SearchEngine {
     /// 被精选线挡掉的那张猫);猫咪 小狗 只有原生语义带 2 条视频(帧标签命中任一词);人 火车「且」
     /// 漏了 3 张人群照。四组依次排:且 → 视频 → 尾巴照片 → 其他 → 文字,显示分见 BareMergeScale。
     /// 「语义:」那份自带的文字命中不用(裸搜整句那份的文字命中是同一批,以它为准)
-    private func mergeBareWithAnd(query: String, scoped: SearchOutcome, andOutcome: SearchOutcome,
+    private func mergeBareWithAnd(query: String,
+                                  scoped: (hits: [DisplayHit], textIDs: Set<String>, ignored: [String]),
+                                  andOutcome: SearchOutcome,
                                   words: [String], siglip: SigLIPEmbedder, gate: Float,
                                   scope: SearchScope, topK: Int, dateRange: QueryDateRange?) -> SearchOutcome {
         let andText = andOutcome.textIDs
@@ -738,8 +740,8 @@ final class SearchEngine {
         IndexingCoordinator.DiagLog.shared.event(
             "裸搜合并[\(query)] 且=\(head.count) 视频=\(videos.count) 尾巴=\(tailPhotos.count)/\(candidates) 其他=\(others.count) 文字=\(text.count)")
         return SearchOutcome(hits: merged, textIDs: Set(text.map(\.id)),
-                             timeLabel: andOutcome.timeLabel ?? scoped.timeLabel,
-                             placeLabel: andOutcome.placeLabel ?? scoped.placeLabel,
+                             timeLabel: andOutcome.timeLabel ?? dateRange?.label,
+                             placeLabel: andOutcome.placeLabel,
                              note: merged.isEmpty ? Self.andNote(scoped.ignored) : nil)
     }
 
