@@ -1013,6 +1013,51 @@ final class SearchEngine {
                     } else {
                         result = bKeys ?? []
                     }
+                    // 批170(用户在 A / B 里选 B:「还是 b」):截图复核。建索引时给每张截图算好 3×3 块向量
+                    // (IndexingCoordinator 截图分块相位,存 photoTile 行),这里直接查:有块记录的截图,每个
+                    // 「只靠精选进来」的词(没有牌 / 命名硬证据)都要有一块过线,不过的从交集里去掉。
+                    // 线表在 TileRule(汽车 → 汽车 / 车辆 ≥0.135、自行车 ≥0.145;海滩 → ≥0.13),都来自
+                    // 批167~169 三轮取证:真汽车 0.148~0.167、有汽车缩略图的截图 0.143、无汽车截图 ≤0.127、
+                    // 鹈鹕骑自行车那块对「自行车」0.170、对「汽车」只有 0.121。只验全精确形态;
+                    // 真照片没有块记录,不受影响;没有线表的词不验(没数据就没线);块还没算的截图不验
+                    var tileRemoved = 0
+                    if sigWords.isEmpty, !result.isEmpty,
+                       hardWords.contains(where: { TileRule.members(for: $0) != nil }),
+                       let withTiles = try? store.refKeysWithTiles() {
+                        let candidates = result.filter { withTiles.contains($0) }
+                        if !candidates.isEmpty {
+                            var failing: Set<String> = []
+                            var notes: [String: [String]] = [:]
+                            for (j, w) in hardWords.enumerated() {
+                                guard TileRule.members(for: w) != nil else { continue }
+                                // 只验「只靠精选」的词:这个词有硬证据(牌 / 命名 / GPS)的不用验
+                                let need = candidates.filter { !hardSets[j].contains($0) }
+                                guard !need.isEmpty else { continue }
+                                var best: [String: [String: Float]] = [:]      // ref → 提示语 → 最高块
+                                for m in TileRule.members(for: w) ?? [] {
+                                    guard let qw = try? siglip.embedQuery(QueryUnderstanding.nativeSiglipQuery(m.prompt)),
+                                          let tileHits = try? store.tileBest(space: siglip.space, refKeys: Array(need), query: qw)
+                                    else { continue }
+                                    for (ref, h) in tileHits { best[ref, default: [:]][m.prompt] = h.score }
+                                }
+                                for ref in need {
+                                    guard let v = TileRule.verdict(word: w, best: best[ref] ?? [:]) else { continue }
+                                    notes[ref, default: []].append("\(w)=\(v.passed ? "过" : "不过")(\(v.detail))")
+                                    if !v.passed { failing.insert(ref) }
+                                }
+                            }
+                            if !failing.isEmpty {
+                                result.subtract(failing)
+                                tileRemoved = failing.count
+                            }
+                            for ref in candidates.sorted().prefix(8) {
+                                IndexingCoordinator.DiagLog.shared.event(
+                                    "截图复核[\(query)] \(ref.prefix(8)) \(notes[ref]?.joined(separator: " ") ?? "") → \(failing.contains(ref) ? "去" : "留")")
+                            }
+                            IndexingCoordinator.DiagLog.shared.event(
+                                "截图复核[\(query)] 验了 \(candidates.count) 张 未验 \(result.count - candidates.count + tileRemoved) 张(没有块记录) 去掉 \(tileRemoved) 张")
+                        }
+                    }
                     isectPureSig = (aKeys == nil)
                     // 排序分:结果集上逐词(全部词)SigLIP min(证据强度;
                     // 牌命中照片无该词 SigLIP 分者按已有分计;视频多帧同
@@ -1114,79 +1159,6 @@ final class SearchEngine {
                             IndexingCoordinator.DiagLog.shared.event(
                                 "精选线[\(query)] " + lineParts.joined(separator: " | "))
                         }
-                        // 批167(用户选 C:「分块细看」):分块取证——只记日志,不改结果。全精确形态下把
-                        // 结果 + 被剔 + 每个精确词两张带牌参照(各词精选候选里分数最高的牌命中)交给
-                        // TileProbe,搜索返回之后在后台切 3×3 块逐块嵌图打分。先回答「分块能不能把
-                        // 有 / 没有分开」「每块嵌图多少毫秒」,再定规矩与正式做法(详见 TileProbe)
-                        if sigWords.isEmpty {
-                            let dbScores: (String) -> [String: Float] = { ref in
-                                var d: [String: Float] = [:]
-                                for (j, w) in hardWords.enumerated() {
-                                    if let s = refineBands[j][ref] { d[w] = s }
-                                }
-                                return d
-                            }
-                            var probeTargets: [TileProbe.Target] = []
-                            for ref in evidenceKept {
-                                probeTargets.append(TileProbe.Target(key: ref, role: "结果", db: dbScores(ref)))
-                            }
-                            for ref in evidenceDroppedTop.prefix(4) {
-                                probeTargets.append(TileProbe.Target(key: ref, role: "被剔", db: dbScores(ref)))
-                            }
-                            for (j, w) in hardWords.enumerated() {
-                                let references = hardSets[j]
-                                    .filter { !evRefs.contains($0) }
-                                    .sorted { (refineBands[j][$0] ?? -1) > (refineBands[j][$1] ?? -1) }
-                                    .prefix(2)
-                                for ref in references {
-                                    probeTargets.append(TileProbe.Target(
-                                        key: ref, role: "参照·\(w)", db: [w: refineBands[j][ref] ?? -1]))
-                                }
-                            }
-                            // 提示语(批168):每个精确词 = 中文原词 + 各英文标签键(car / automobile / vehicle…)
-                            // + 各键的中文名里与原词不同的——量「英文提示语压不压得住截图里中文字的抬升」
-                            // 「vehicle 认不认自行车」。只用中文原词的结果(3 (27)):真汽车块 0.152~0.167、
-                            // 有汽车缩略图的截图 0.143、没有汽车但带字的截图 0.123、自行车 0.121
-                            var probePrompts: [TileProbe.Prompt] = []
-                            var probeFamilies: [(word: String, names: [String])] = []
-                            for w in hardWords {
-                                // 中文提示语一律走原生模板(与搜索里中文词的问法相同)
-                                probePrompts.append(TileProbe.Prompt(
-                                    label: w, query: QueryUnderstanding.nativeSiglipQuery(w)))
-                                for key in QueryUnderstanding.labelTokens(w).sorted() where LabelZh.zh[key] != nil {
-                                    probePrompts.append(TileProbe.Prompt(
-                                        label: "\(w)·\(key)", query: "This is a photo of \(key)."))
-                                    if let zh = LabelZh.zh[key], zh != w,
-                                       !probePrompts.contains(where: { $0.label == zh }) {
-                                        probePrompts.append(TileProbe.Prompt(
-                                            label: zh, query: QueryUnderstanding.nativeSiglipQuery(zh)))
-                                    }
-                                }
-                                // 字族(批169):与原词同一个尾字的中文名各问一条——用户口径「鹈鹕骑自行车就是车啦」,
-                                // 搜「汽车」时截图里有自行车 / 摩托车 / 公交车…都算「车」。3 (28) 实测:vehicle
-                                // 不认自行车(鹈鹕块 0.099,低于无汽车截图的 0.119),要直接问「自行车」才知道
-                                if w.count >= 2, let tail = w.last, !tail.isASCII {
-                                    // 短名在前(卡车 / 火车…比「一级方程式赛车」更基础),上限 30 = 三字及以下的全部
-                                    let names = Array(Set(LabelZh.zh.values.filter {
-                                        $0.hasSuffix(String(tail)) && $0 != w
-                                    }).sorted(by: { $0.count != $1.count ? $0.count < $1.count : $0 < $1 }).prefix(30))
-                                    if !names.isEmpty {
-                                        probeFamilies.append((word: w, names: names))
-                                        for name in names {
-                                            probePrompts.append(TileProbe.Prompt(
-                                                label: "\(w)·族\(name)", query: QueryUnderstanding.nativeSiglipQuery(name)))
-                                        }
-                                    }
-                                }
-                            }
-                            let probeQuery = query, probeModels = models, probePhoto = photo, probeSiglip = siglip
-                            let probeStore = store
-                            Task.detached(priority: .utility) {
-                                await TileProbe.run(query: probeQuery, targets: probeTargets, prompts: probePrompts,
-                                                    families: probeFamilies, store: probeStore,
-                                                    models: probeModels, photo: probePhoto, siglip: probeSiglip)
-                            }
-                        }
                     }
                     hits = result.map { ref -> SearchHit in
                         SearchHit(kind: .photo, refKey: ref, frameIndex: 0,
@@ -1199,7 +1171,7 @@ final class SearchEngine {
                     // (词=精确·牌X∪名Y:总数 | 词=SigLIP·原因:召回数)
                     IndexingCoordinator.DiagLog.shared.event(
                         "语义明细[\(query)] " + wordDiag.joined(separator: " ")
-                        + " a=\(aKeys?.count ?? 0) b=\(bKeys?.count ?? 0) 交集=\(result.count)")
+                        + " a=\(aKeys?.count ?? 0) b=\(bKeys?.count ?? 0) 交集=\(result.count) 复核去=\(tileRemoved)")
                     // 交集空:空态提示用首个 SigLIP 词最高分(下方空态守卫段
                     // 按 isectWords 跳过;不引行号——批107 验收教训)
                     if hits.isEmpty, !sigWords.isEmpty { lastSemanticTopScore = firstWordTop }
@@ -2588,7 +2560,8 @@ final class SearchEngine {
         }
         for hit in hits {
             switch hit.kind {
-            case .face:
+            // 批170:photoTile(截图分块向量)只给语义:多词的截图复核查,不进搜索结果
+            case .face, .photoTile:
                 continue   // 人脸向量只做归组数据源,不进搜索结果
             case .photo, .photoLabel, .userTag, .videoFrame, .videoFrameLabel:
                 guard let asset = assets[hit.refKey] else { continue }

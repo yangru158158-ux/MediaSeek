@@ -155,7 +155,8 @@ struct HitCell: View {
 
     private var badgeText: String {
         switch hit.kind {
-        case .photo, .photoLabel, .face: return "照片"
+        // 批170:photoTile(截图分块向量)不进搜索结果,这里的分支只为 switch 穷尽
+        case .photo, .photoLabel, .face, .photoTile: return "照片"
         case .videoFrame, .videoFrameLabel: return "视频"
         case .file, .fileChunk: return "文件"
         case .userTag:

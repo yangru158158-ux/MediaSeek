@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class IndexingCoordinator: ObservableObject {
     enum Phase: Equatable {
-        case idle, waitingModel, fastScan, photos, videos, faces, files, speech, done, failed(String)
+        case idle, waitingModel, fastScan, photos, videos, faces, files, speech, tiles, done, failed(String)
     }
 
     @Published private(set) var phase: Phase = .idle
@@ -21,7 +21,7 @@ final class IndexingCoordinator: ObservableObject {
     @Published private(set) var isRunning = false
     /// 批75:因退后台而暂停(区别于用户手动停止;回前台自动续跑)
     @Published private(set) var backgroundPaused = false
-    /// 批77:当前是否真在后台(区分短暂失活与真后台,决定 didBecomeActive
+    /// 批77:当前是否真在后台(区别于短暂失活与真后台,决定 didBecomeActive
     /// 是否即时续跑)
     private var inBackground = false
     /// 批80:后台任务主张——真根因修复(见 willResignActive 注释)
@@ -33,6 +33,12 @@ final class IndexingCoordinator: ObservableObject {
     /// processed/total 会让进度翻倍;快扫自己的 n/N 进相位文案展示
     @Published private(set) var fastScanDone = 0
     @Published private(set) var fastScanTotal = 0
+    /// 批170:截图分块相位自己的 n/N(同快扫的理由:不与 processed/total 混)
+    @Published private(set) var tileDone = 0
+    @Published private(set) var tileTotal = 0
+    /// 批170:本轮同步要算分块的截图(准备段算出的存量名单 + 本轮新索引的截图),
+    /// 相位放在 run() 最末尾——最长的活不挡照片 / 视频 / 语音转写
+    private var pendingTiles: [PHAsset] = []
     /// 第七十批:照片富集分段计时摘要(每 50 张刷新,装机验证提速用)
     @Published private(set) var stageNote = ""
 
@@ -318,8 +324,20 @@ final class IndexingCoordinator: ObservableObject {
 
     /// 批75:进度条统一视图——快扫相位用自己的 x/y 计数。此前进度条只认
     /// 照片/视频相位的 processed/total,快扫 20+ 分钟里条纹丝不动(装机点名)
-    var progressDone: Int { phase == .fastScan ? fastScanDone : processed }
-    var progressTotal: Int { phase == .fastScan ? fastScanTotal : total }
+    var progressDone: Int {
+        switch phase {
+        case .fastScan: return fastScanDone
+        case .tiles: return tileDone
+        default: return processed
+        }
+    }
+    var progressTotal: Int {
+        switch phase {
+        case .fastScan: return fastScanTotal
+        case .tiles: return tileTotal
+        default: return total
+        }
+    }
 
     var phaseText: String {
         switch phase {
@@ -334,6 +352,9 @@ final class IndexingCoordinator: ObservableObject {
         // 带上阶段备注(「正在索引文件 · 正在核对相册」),别说成只在索引文件
         case .files: return "正在索引文件" + (stageNote.isEmpty ? "" : " · \(stageNote)")
         case .speech: return "正在转写视频语音"
+        // 批170:给截图算分块向量(语义:多词的截图复核用);升级后第一次是一轮较长的后台补算
+        case .tiles:
+            return "截图分块 \(tileDone)/\(tileTotal) · \(indexConcurrency)路" + (stageNote.isEmpty ? "" : " · \(stageNote)")
         case .done: return "索引完成"
         case .failed(let m): return "失败:\(m)"
         }
@@ -393,6 +414,9 @@ final class IndexingCoordinator: ObservableObject {
         firstErrorMessage = nil
         fastScanDone = 0
         fastScanTotal = 0
+        tileDone = 0
+        tileTotal = 0
+        pendingTiles = []
         stageNote = ""
         phase = models.bothReady ? .photos : .waitingModel
         // 重建期间禁止自动锁屏:保持前台+插电即可连续索引(iOS 后台会冻结 App)
@@ -439,6 +463,9 @@ final class IndexingCoordinator: ObservableObject {
             // 语音转写(开关制)放最尾:核心索引不被数小时的转写挡道
             try await syncSpeechTranscripts(errors: errors)
             try await prebuildLabelVocab()   // 批83:可中断——取消/超时不再悬死收尾
+            // 批170:截图分块放整个一轮的最末尾——升级后第一次是较长的后台补算,不挡前面的活;
+            // 中断可续(没写记账行的截图下一轮再来)
+            try await syncScreenshotTiles(errors: errors)
 
             lastSyncAt = Date()
             DiagLog.shared.event("完成: 处理\(processedLocal) 错\(errorCount)")
@@ -495,6 +522,8 @@ final class IndexingCoordinator: ObservableObject {
         let newPhotos: [PHAsset]
         let newVideos: [PHAsset]
         let faceBackfill: [PHAsset]
+        /// 批170:已索引、系统标记为截图、却还没有分块记录的照片(存量补算名单)
+        let tileBackfill: [PHAsset]
     }
 
     /// 同步开头的准备工作(批164 起在后台线程里跑):换模型检测、算出哪些照片 / 视频
@@ -525,6 +554,13 @@ final class IndexingCoordinator: ObservableObject {
         if let wantDim = UserDefaults.standard.object(forKey: "clipModelDim") as? Int,
            store.clipVectorDim() > 0, store.clipVectorDim() != wantDim {
             try store.wipeClipVectors()
+        }
+        // 批170:分块算法版本变了(块数 / 取图上限 / 降采样 / 空白判定改过)= 旧块向量与线表不可比,
+        // 清掉全部块行——下一轮的截图分块相位按「没有记账行」全量重算。首次装到这一版时表里
+        // 本来就没有块行,这一步等于空操作
+        if UserDefaults.standard.integer(forKey: "tileAlgoVersion") != TileGeometry.algoVersion {
+            try store.removeAllPhotoTiles()
+            UserDefaults.standard.set(TileGeometry.algoVersion, forKey: "tileAlgoVersion")
         }
         // 人脸模型更换检测:模型加载时记下指纹(faceModelSize,如 mbf→r50 升级),
         // 与库内已嵌指纹不一致 = 换过嵌入模型,旧向量空间不通用——清空重嵌
@@ -589,6 +625,10 @@ final class IndexingCoordinator: ObservableObject {
         var newPhotos: [PHAsset] = []
         var newVideos: [PHAsset] = []
         var faceBackfill: [PHAsset] = []
+        // 批170:已索引的截图里还没有分块记录的(系统相册自带的截图标记 photoScreenshot,建索引前
+        // 就知道,不依赖 Vision 的牌);新索引的截图由相位自己从本轮名单里挑
+        var tileBackfill: [PHAsset] = []
+        let hasTiles = try store.refKeysWithTiles()
         fetch.enumerateObjects { asset, _, _ in
             // 「最近删除」里的照片/视频不入库:不新增索引,旧行按 stale 一并清除
             guard recentlyDeleted.contains(asset.localIdentifier) == false else { return }
@@ -602,6 +642,11 @@ final class IndexingCoordinator: ObservableObject {
                 if missingFaces.contains(asset.localIdentifier), asset.mediaType == .image {
                     faceBackfill.append(asset)
                 }
+                // 已索引的截图、还没有分块记录 → 分块补算队列
+                if asset.mediaType == .image, asset.mediaSubtypes.contains(.photoScreenshot),
+                   !hasTiles.contains(asset.localIdentifier) {
+                    tileBackfill.append(asset)
+                }
                 return
             }
             if asset.mediaType == .image {
@@ -610,8 +655,10 @@ final class IndexingCoordinator: ObservableObject {
                 newVideos.append(asset)
             }
         }
-        try store.removeRefs(kinds: [.photo, .photoLabel, .userTag, .videoFrame, .videoFrameLabel, .face], notIn: libIDs)
-        return LibrarySyncPlan(newPhotos: newPhotos, newVideos: newVideos, faceBackfill: faceBackfill)
+        // 批170:.photoTile(截图分块向量)也按同一份相册清单清旧行——截图被删后块行不留
+        try store.removeRefs(kinds: [.photo, .photoLabel, .userTag, .videoFrame, .videoFrameLabel, .face, .photoTile], notIn: libIDs)
+        return LibrarySyncPlan(newPhotos: newPhotos, newVideos: newVideos, faceBackfill: faceBackfill,
+                               tileBackfill: tileBackfill)
     }
 
     private func syncPhotoLibrary(forceAll: Bool = false, errors: FirstErrorBox) async throws {
@@ -647,6 +694,9 @@ final class IndexingCoordinator: ObservableObject {
         let newPhotos = plan.newPhotos
         let newVideos = plan.newVideos
         let faceBackfill = plan.faceBackfill
+        // 批170:本轮要算分块的截图 = 存量补算名单 + 本轮新索引的照片里系统标记为截图的。
+        // 相位在 run() 最末尾跑,那时新截图的整图向量已落库
+        pendingTiles = plan.tileBackfill + newPhotos.filter { $0.mediaSubtypes.contains(.photoScreenshot) }
 
         total += newPhotos.count + newVideos.count + faceBackfill.count
         // 批158:图像塔按需加载——真有新照片 / 视频要嵌时才挂上(2GB,冷启动「打开模型」
@@ -918,6 +968,166 @@ final class IndexingCoordinator: ObservableObject {
         processed = processedLocal
     }
 
+    // MARK: - 截图分块(批170)
+
+    /// 给截图算 3×3 分块向量并落库(语义:多词的截图复核用,规则与线见 TileRule)。
+    /// 用户 2026-11-29 在「搜索时后台验 + 记住」(A)与「建索引时预算」(B)里选了 B:搜索零延迟、
+    /// 第一次搜索就对;代价是升级后第一次是一轮较长的后台补算(每块嵌图约 0.17 秒,一张截图
+    /// 非空白块 5~9 块)。放在一轮同步的最末尾,不挡照片 / 视频 / 语音转写;中断可续——
+    /// 没写记账行(-1)的截图下一轮再来;只给已有整图向量的截图算(没有向量的进不了搜索结果);
+    /// 已经有记账行的不重算(「全量重建」不触发整轮重算)。热背压用 thermalLimitBoosted
+    /// (与快扫 / 富集同档:用户授权「轻微发热无妨,过热必停」)。失败连续 20 张 = 系统性故障,
+    /// 整轮抛错停止(与其它相位同规)
+    private func syncScreenshotTiles(errors: FirstErrorBox) async throws {
+        guard !pendingTiles.isEmpty else { return }
+        let indexed = (try? store.refKeysWithClipVectors()) ?? []
+        let hasTiles = (try? store.refKeysWithTiles()) ?? []
+        var seen = Set<String>()
+        let pending = pendingTiles.filter { asset in
+            let id = asset.localIdentifier
+            guard indexed.contains(id), !hasTiles.contains(id), !seen.contains(id) else { return false }
+            seen.insert(id)
+            return true
+        }
+        pendingTiles = []
+        guard !pending.isEmpty else {
+            DiagLog.shared.event("相位:截图分块 无待算")
+            return
+        }
+        // 图像塔按需挂(批158):处理 0 的那一轮同步本来不挂它,这里真有活要嵌才挂
+        if !models.imageTowerReady {
+            stageNote = "正在加载图像模型"
+            let ok = await models.ensureImageTower()
+            stageNote = ""
+            guard ok else {
+                DiagLog.shared.event("相位:截图分块 图像塔未就绪,本轮跳过 \(pending.count) 张")
+                return
+            }
+        }
+        guard let clip = models.siglip else { return }
+        let dim = store.clipVectorDim()
+        guard dim > 0 else {
+            DiagLog.shared.event("相位:截图分块 库里没有 clip 向量维度,本轮跳过")
+            return
+        }
+        let started = Date()
+        DiagLog.shared.event("相位:截图分块 x\(pending.count) 并发\(indexConcurrency) 热态\(ProcessInfo.processInfo.thermalState.rawValue)")
+        phase = .tiles
+        tileDone = 0
+        tileTotal = pending.count
+        let tstore = self.store
+        let tphoto = self.photo
+        var tileAbort: String? = nil
+        var tileFails = 0
+        var tilesStored = 0
+        await withTaskGroup(of: Int.self) { group in
+            var index = 0
+            var inFlight = 0
+            let base = indexConcurrency
+            var limit = Self.thermalLimitBoosted(base: indexConcurrency)
+            while limit == 0, !Task.isCancelled {
+                stageNote = "过热暂停,冷却后继续"
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                limit = Self.thermalLimitBoosted(base: indexConcurrency)
+            }
+            stageNote = ""
+            while inFlight < limit, index < pending.count, !Task.isCancelled {
+                let asset = pending[index]; index += 1; inFlight += 1
+                group.addTask { await Self.tileWork(
+                    asset: asset, photo: tphoto, store: tstore, clip: clip, dim: dim, errors: errors) }
+            }
+            while inFlight > 0 {
+                let stored = await group.next() ?? -1
+                inFlight -= 1
+                if stored < 0 {
+                    errorCount += 1
+                    tileFails += 1
+                    if firstErrorMessage == nil { firstErrorMessage = errors.get() }
+                } else {
+                    tilesStored += stored
+                }
+                tileDone += 1
+                if tileFails >= 20, let msg = errors.get() {
+                    tileAbort = "截图分块连续失败已停止:\(msg)"
+                    break
+                }
+                if Task.isCancelled { break }
+                var overheated = false
+                while Self.thermalLimitBoosted(base: indexConcurrency) == 0, !Task.isCancelled {
+                    stageNote = "过热暂停,冷却后继续"
+                    overheated = true
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                }
+                if overheated { stageNote = "" }
+                limit = Self.thermalLimitBoosted(base: indexConcurrency)
+                if tileDone % 100 == 0, stageNote.isEmpty {
+                    stageNote = String(format: "均 %.1f 秒/张", Date().timeIntervalSince(started) / Double(tileDone))
+                }
+                if tileDone % 500 == 0 {
+                    DiagLog.shared.event(String(
+                        format: "截图分块 进度 %d/%d 块%d 用时 %.0f 秒 热态%d",
+                        tileDone, tileTotal, tilesStored, Date().timeIntervalSince(started),
+                        ProcessInfo.processInfo.thermalState.rawValue))
+                }
+                while inFlight < limit, index < pending.count, !Task.isCancelled {
+                    let asset = pending[index]; index += 1; inFlight += 1
+                    group.addTask { await Self.tileWork(
+                        asset: asset, photo: tphoto, store: tstore, clip: clip, dim: dim, errors: errors) }
+                }
+            }
+        }
+        if let tileAbort { throw MSError(tileAbort) }
+        try Task.checkCancellation()   // 「停止」从这里立即生效;没写记账行的下一轮再来
+        DiagLog.shared.event(String(
+            format: "截图分块 完成 %d/%d 张 块%d 用时 %.0f 秒 错%d",
+            tileDone, tileTotal, tilesStored, Date().timeIntervalSince(started), tileFails))
+    }
+
+    /// 一张截图的分块:1536 取图 → 3×3 切块 → 空白块跳过 → 320 降采样 → 嵌图 → 落库(记账行 + 各块,
+    /// 同一事务)。与批167~169 三轮取证同一条链路——TileRule 的线是在这上面量的,别改参数。
+    /// 返回落库的块数;取图 / 落库失败返回 -1(计 1 张错);取消返回 0(不算错,没写记账行=下一轮再来)
+    nonisolated private static func tileWork(
+        asset: PHAsset, photo: PhotoLibraryService, store: VectorStore,
+        clip: SigLIPEmbedder, dim: Int, errors: FirstErrorBox) async -> Int {
+        do {
+            guard let cg = try await photo.image(for: asset, maxPixel: CGFloat(TileGeometry.loadMaxPixel)) else {
+                errors.set("截图分块取图失败(可能 iCloud 未下载):\(asset.localIdentifier)")
+                return -1
+            }
+            try Task.checkCancellation()   // 取图后立即中断
+            let rects = TileGeometry.tiles(width: cg.width, height: cg.height)
+            var tiles: [(index: Int, vector: [Float])] = []
+            for (i, r) in rects.enumerated() {
+                if Task.isCancelled { throw CancellationError() }
+                guard let tile = cg.cropping(to: CGRect(x: r.x, y: r.y, width: r.w, height: r.h)) else { continue }
+                // 空白块不嵌图(3 (27) 实测纯白块对任何词都是 0.040,嵌了也是白嵌)
+                if TileGeometry.blankStats(tileProbeBuffer(tile)).isBlank { continue }
+                guard let small = downscaled(tile, to: TileGeometry.tileSide) else { continue }
+                let v = try await embedWithANERetry(clip, small)
+                tiles.append((index: i, vector: v))
+            }
+            try store.replacePhotoTiles(refKey: asset.localIdentifier, space: clip.space, dim: dim,
+                                        date: asset.creationDate, tiles: tiles)
+            return tiles.count
+        } catch {
+            if Task.isCancelled { return 0 }   // 用户停止不算错误
+            errors.set("截图分块失败:\(error)")
+            return -1
+        }
+    }
+
+    /// 把一块先缩成 16×16 的 RGBA 小缓冲(空白判定用;画法与 ImagePreprocess.normalizedNCHW 同式)
+    nonisolated private static func tileProbeBuffer(_ image: CGImage) -> [UInt8] {
+        let side = TileGeometry.probeSide
+        var buf = [UInt8](repeating: 0, count: side * side * 4)
+        guard let ctx = CGContext(data: &buf, width: side, height: side,
+                                  bitsPerComponent: 8, bytesPerRow: side * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        return buf
+    }
+
     // MARK: - 视频语音转写(设置开关,默认关)
 
     /// 开关开启时,同步收尾把还没转写过的视频逐部抽音轨做端侧识别,
@@ -1148,7 +1358,8 @@ final class IndexingCoordinator: ObservableObject {
     ///    indexConcurrency 设置项;闸外不算 ANE 压力,defer 保证释放);
     /// ②重试前查取消——正在挂死的调用救不了,但「重试再挂 10 秒」直接
     /// 跳过,停止后最多 10 秒内排空(227 装机「反复按停止无效」实锤)
-    /// 批167:改为 internal——TileProbe(分块取证)在搜索之后对候选图的各块嵌图,走同一个闸、同一次重试
+    /// 批167 改为 internal(当时给搜索后的分块取证用);批170 起截图分块相位(tileWork)给各块嵌图,
+    /// 走同一个闸、同一次重试
     nonisolated static func embedWithANERetry(
         _ clip: SigLIPEmbedder, _ cg: CGImage) async throws -> [Float] {
         await aneGate.wait()
@@ -1509,7 +1720,8 @@ final class IndexingCoordinator: ObservableObject {
     }
 
     /// 高分辨率图降采样到嵌入模型需要的尺寸(资源不足时返回 nil,不再强解包)。
-    /// 批167:改为 internal——TileProbe(分块取证)的整图重算与各块降采样用同一份代码,链路才与索引一致
+    /// 批167 改为 internal(当时给搜索后的分块取证用);批170 起截图分块相位(tileWork)给各块降采样,
+    /// 用同一份代码,链路与索引一致、块向量与线表可比
     nonisolated static func downscaled(_ image: CGImage, to side: Int) -> CGImage? {
         let cs = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,

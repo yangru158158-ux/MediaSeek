@@ -1,11 +1,20 @@
 import Foundation
 
 /// 批167:把一张图切成 rows×cols 块的整数几何。单独成文件、只依赖 Foundation,是为了本机能跑
-/// 断言(TileProbe 依赖 CoreGraphics / Photos / CoreML,Windows 上编不了)。边缘除不尽的余数
+/// 断言(索引端的分块相位依赖 CoreGraphics / Photos / CoreML,Windows 上编不了)。边缘除不尽的余数
 /// 并进最后一行 / 列,块之间不留缝、不重叠。
 enum TileGeometry {
     static let rows = 3
     static let cols = 3
+    /// 块送进图像塔前降采样到的边长(与索引时整图的降采样同尺寸:IndexingCoordinator.downscaled(to: 320))
+    static let tileSide = 320
+    /// 取图上限(像素):块要够 320 用,1536 够了——批167~169 三轮取证与线表都是在这条链路上量的,别改
+    static let loadMaxPixel: Int = 1536
+    /// 空白判定用的小缓冲边长
+    static let probeSide = 16
+    /// 分块算法版本:块数 / 取图上限 / 降采样 / 空白判定任一改了就加一——planLibrarySync 见到库里记的
+    /// 版本不同,清掉全部块行,下一轮同步按「没有记账行」全量重算(旧块向量与新线表不可比)
+    static let algoVersion = 1
 
     struct Rect: Equatable {
         var x: Int

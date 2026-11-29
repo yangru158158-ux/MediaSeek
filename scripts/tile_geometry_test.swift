@@ -154,8 +154,54 @@ enum TileGeometryTest {
         expect(!sLine.isBlank && sLine.maxStd > 25 && sLine.maxStd < 35 && !sChecker.isBlank && sChecker.maxStd > 127,
                "一条 16 像素的红线(标准差 ≈31.6)与黑白棋盘(127.5)都不算空白(实际:\(sLine.maxStd) / \(sChecker.maxStd))")
 
+        // —— 批170:截图复核的线表(TileRule)——数字全是 3 (29) 装机取证实测的最高块 ——
+        // 22. 线表只有汽车 / 海滩两个词;族成员与线
+        expect(TileRule.members(for: "汽车") == [TileRule.Member(prompt: "汽车", line: 0.135),
+                                                 TileRule.Member(prompt: "车辆", line: 0.135),
+                                                 TileRule.Member(prompt: "自行车", line: 0.145)]
+               && TileRule.members(for: "海滩") == [TileRule.Member(prompt: "海滩", line: 0.13)]
+               && TileRule.members(for: "厨房") == nil && TileRule.members(for: "猫") == nil,
+               "线表:汽车三成员、海滩一成员;厨房 / 猫不在表里(不验)")
+        // 23. 用用户那句「语义:汽车 海滩」的四张截图算:左留、鹈鹕留、中去、旅游截图去(用户的裁决)
+        let leftCar = TileRule.verdict(word: "汽车", best: ["汽车": 0.143, "车辆": 0.146, "自行车": 0.148])
+        let leftBeach = TileRule.verdict(word: "海滩", best: ["海滩": 0.142])
+        let pelicanCar = TileRule.verdict(word: "汽车", best: ["汽车": 0.121, "车辆": 0.125, "自行车": 0.170])
+        let pelicanBeach = TileRule.verdict(word: "海滩", best: ["海滩": 0.137])
+        let midCar = TileRule.verdict(word: "汽车", best: ["汽车": 0.123, "车辆": 0.126, "自行车": 0.134])
+        let midBeach = TileRule.verdict(word: "海滩", best: ["海滩": 0.147])
+        let tripCar = TileRule.verdict(word: "汽车", best: ["汽车": 0.127, "车辆": 0.126, "自行车": 0.131])
+        let tripBeach = TileRule.verdict(word: "海滩", best: ["海滩": 0.123])
+        expect(leftCar?.passed == true && leftBeach?.passed == true, "左(有汽车的截图):汽车过、海滩过 → 留")
+        expect(pelicanCar?.passed == true && pelicanBeach?.passed == true,
+               "鹈鹕骑自行车:汽车靠「自行车」0.170 过、海滩过 → 留(用户口径:自行车算车)")
+        expect(midCar?.passed == false && midBeach?.passed == true,
+               "中(没有汽车):汽车不过(三个成员都不过)、海滩过 → 去")
+        expect(tripCar?.passed == false && tripBeach?.passed == false, "旅游截图:两个词都不过 → 去")
+        // 24. 真照片的数字(搜索端只验有块记录的截图,真照片不会被验;这里核对线对真东西站得住)
+        expect(TileRule.verdict(word: "汽车", best: ["汽车": 0.152])?.passed == true
+               && TileRule.verdict(word: "汽车", best: ["汽车": 0.167, "车辆": 0.161])?.passed == true
+               && TileRule.verdict(word: "汽车", best: ["汽车": 0.148])?.passed == true
+               && TileRule.verdict(word: "汽车", best: ["汽车": 0.109, "车辆": 0.116, "自行车": 0.150])?.passed == true,
+               "真汽车照片 ×3 过;真自行车照片靠「自行车」0.150 过")
+        // 25. 线上 / 线下与缺项:等于线算过;提示语查不到按 0 分;词不在表里返回 nil(不验)
+        expect(TileRule.verdict(word: "汽车", best: ["汽车": 0.135])?.passed == true
+               && TileRule.verdict(word: "汽车", best: ["汽车": 0.134])?.passed == false
+               && TileRule.verdict(word: "汽车", best: [:])?.passed == false
+               && TileRule.verdict(word: "汽车", best: ["自行车": 0.144])?.passed == false
+               && TileRule.verdict(word: "海滩", best: ["海滩": 0.13])?.passed == true
+               && TileRule.verdict(word: "海滩", best: ["海滩": 0.129])?.passed == false
+               && TileRule.verdict(word: "厨房", best: ["厨房": 0.2]) == nil,
+               "等于线算过;缺项按 0;不在表里的词不验")
+        // 26. 明细文本:每个成员的分数与 ✓ / ✗ 都在(写进 diag 的「截图复核」行)
+        let detail = midCar?.detail ?? ""
+        expect(detail == "汽车 0.123✗ 车辆 0.126✗ 自行车 0.134✗", "明细文本(实际:\(detail))")
+        // 27. 分块算法的常量(取证与线表所依赖的链路,改了必须加 algoVersion)
+        expect(TileGeometry.tileSide == 320 && TileGeometry.loadMaxPixel == 1536 && TileGeometry.rows == 3
+               && TileGeometry.cols == 3 && TileGeometry.algoVersion == 1,
+               "分块链路常量:320 降采样、1536 取图、3×3、算法版本 1")
+
         if failed.isEmpty {
-            print("PASS: 分块几何 \(passed) 项断言全部通过(块数 / 铺满 / 不重叠 / 余数 / 行优先 / 最小与不可切 / 最高块 / 网格文本 / 空白判定)")
+            print("PASS: 分块几何与截图复核线表 \(passed) 项断言全部通过(块数 / 铺满 / 不重叠 / 余数 / 行优先 / 最小与不可切 / 最高块 / 网格文本 / 空白判定 / 线表)")
         } else {
             print("FAIL: 分块几何 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }

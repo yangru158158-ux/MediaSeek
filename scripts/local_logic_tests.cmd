@@ -1,6 +1,7 @@
 @echo off
-rem Local logic assertions (Windows): 141 query-understanding checks + 21 tile-geometry checks
-rem + Python mirror + 2.0 image-slot migration state machine (scripts\sim_image_slot_test.py).
+rem Local logic assertions (Windows): 141 query-understanding checks + 30 tile-geometry/rule checks
+rem + Python mirror + 2.0 image-slot migration state machine (scripts\sim_image_slot_test.py)
+rem + screenshot-tile storage simulation (scripts\sim_photo_tiles_test.py, batch 170).
 rem Runs in seconds before pushing - no macOS CI queue (created 2026-10-23 after
 rem repeated capacity rejections on macOS runners during US peak hours).
 rem One-time deps:
@@ -27,8 +28,8 @@ if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_qtest.exe"
 if errorlevel 1 exit /b 1
 
-echo == Tile geometry 21 assertions (batch 167/168, local swiftc) ==
-swiftc -O -o "%TEMP%\mediaseek_tilegeom_test.exe" scripts\tile_geometry_test.swift MediaSeek\Core\TileGeometry.swift
+echo == Tile geometry + screenshot-tile rule 30 assertions (batch 167-170, local swiftc) ==
+swiftc -O -o "%TEMP%\mediaseek_tilegeom_test.exe" scripts\tile_geometry_test.swift MediaSeek\Core\TileGeometry.swift MediaSeek\Core\TileRule.swift
 if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_tilegeom_test.exe"
 if errorlevel 1 exit /b 1
@@ -39,4 +40,8 @@ if errorlevel 1 exit /b 1
 
 echo == Image slot migration state machine (2.0, mirrors ModelManager) ==
 python scripts\sim_image_slot_test.py
+if errorlevel 1 exit /b 1
+
+echo == Screenshot tile storage simulation (batch 170, Python sqlite3) ==
+python scripts\sim_photo_tiles_test.py
 if errorlevel 1 exit /b 1

@@ -4,8 +4,10 @@ import Accelerate
 
 /// 媒体条目类别。photoLabel 是照片的 Vision 标签文本向量(gemma 空间),
 /// 让"一只猫"这类中文查询通过多语言文本模型命中照片。
+/// photoTile(批170)是截图的 3×3 分块向量(clip 空间,frame_index = 块号;-1 = 「算过」记账行)——
+/// 语义:多词的截图复核用;只认 photoTile 的查询才看得到它,其它按 kind 过滤的查询不受影响
 enum ItemKind: String, CaseIterable {
-    case photo, photoLabel, userTag, videoFrame, videoFrameLabel, file, fileChunk, face
+    case photo, photoLabel, userTag, videoFrame, videoFrameLabel, file, fileChunk, face, photoTile
 }
 
 struct SearchHit {
@@ -353,11 +355,96 @@ final class VectorStore {
         sqlite3_step(stmt)
     } }
 
+    // MARK: - 截图分块向量(批170)
+
+    /// 算过分块的截图(有 photoTile 行,含「算过但没有非空白块」的 -1 记账行)。
+    /// 搜索端「这张截图验得了」与索引端「这张截图还用不用算」都看它
+    func refKeysWithTiles() throws -> Set<String> { try serialized {
+        guard let db else { return [] }
+        let stmt = try prepare("SELECT DISTINCT ref_key FROM items WHERE kind = 'photoTile'")
+        defer { sqlite3_finalize(stmt) }
+        var out = Set<String>()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let c = sqlite3_column_text(stmt, 0) {
+                out.insert(String(cString: c))
+            }
+        }
+        return out
+    } }
+
+    /// 给定截图里,各块向量与 query 的最高点积。只看块行(frame_index ≥ 0),-1 记账行不算;
+    /// 返回 refKey → (最高分, 块号),没有块向量的截图不出现。blob 字节数与 dim 不一致的坏行跳过
+    /// (同 allPhotoVectors 的防越界读)。IN 列表分片绑定,走 UNIQUE(kind, ref_key, frame_index) 索引
+    func tileBest(space: String, refKeys: [String], query: [Float]) throws -> [String: (score: Float, tile: Int)] { try serialized {
+        guard let db, !refKeys.isEmpty, !query.isEmpty else { return [:] }
+        var out: [String: (score: Float, tile: Int)] = [:]
+        for chunkStart in stride(from: 0, to: refKeys.count, by: 400) {
+            let part = Array(refKeys[chunkStart..<min(chunkStart + 400, refKeys.count)])
+            let marks = Array(repeating: "?", count: part.count).joined(separator: ",")
+            let stmt = try prepare("""
+            SELECT ref_key, frame_index, dim, vec FROM items
+            WHERE kind = 'photoTile' AND space = ? AND frame_index >= 0 AND ref_key IN (\(marks))
+            """)
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_text(stmt, 1, space, -1, Self.transient)
+            for (i, id) in part.enumerated() {
+                sqlite3_bind_text(stmt, Int32(i + 2), id, -1, Self.transient)
+            }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let k = sqlite3_column_text(stmt, 0) else { continue }
+                let refKey = String(cString: k)
+                let dim = Int(sqlite3_column_int(stmt, 2))
+                guard dim == query.count, let blob = sqlite3_column_blob(stmt, 3),
+                      sqlite3_column_bytes(stmt, 3) == dim * 4 else { continue }
+                let v = blob.assumingMemoryBound(to: Float.self)
+                let score = vDSP.dot(Array(UnsafeBufferPointer(start: v, count: dim)), query)
+                let tile = Int(sqlite3_column_int(stmt, 1))
+                if let cur = out[refKey], cur.score >= score { continue }
+                out[refKey] = (score, tile)
+            }
+        }
+        return out
+    } }
+
+    /// 替换某张截图的分块向量:同一个事务里先删该 ref 的全部 photoTile 行,再写 -1 记账行与各块
+    /// (frame_index = 块号)。记账行 = 「这张截图算过了」——全是空白块的截图也有它,不会每轮同步重算;
+    /// 它的向量是零向量(维度同块向量),只存在于 photoTile 这个 kind 下,搜索端只看 frame_index ≥ 0 的行。
+    /// 任一块维度不对整批不写(抛错),不会留下半套
+    func replacePhotoTiles(refKey: String, space: String, dim: Int, date: Date?,
+                           tiles: [(index: Int, vector: [Float])]) throws { try serialized {
+        guard let db else { throw MSError("数据库未打开") }
+        guard dim > 0, tiles.allSatisfy({ $0.vector.count == dim }) else { throw MSError("分块向量维度不对") }
+        try exec("BEGIN IMMEDIATE")
+        do {
+            let del = try prepare("DELETE FROM items WHERE kind = 'photoTile' AND ref_key = ?")
+            defer { sqlite3_finalize(del) }
+            sqlite3_bind_text(del, 1, refKey, -1, Self.transient)
+            guard sqlite3_step(del) == SQLITE_DONE else { throw MSError(String(cString: sqlite3_errmsg(db))) }
+            try upsertRow(kind: .photoTile, refKey: refKey, frameIndex: -1, space: space,
+                          vector: [Float](repeating: 0, count: dim), title: nil, date: date, color: nil)
+            for t in tiles {
+                try upsertRow(kind: .photoTile, refKey: refKey, frameIndex: t.index, space: space,
+                              vector: t.vector, title: nil, date: date, color: nil)
+            }
+            try exec("COMMIT")
+        } catch {
+            try? exec("ROLLBACK")
+            throw error
+        }
+    } }
+
+    /// 清掉全部分块行(分块算法版本变了:旧块向量与新线表不可比,下一轮同步按「没有记账行」全量重算)。
+    /// 换图像模型不走这里——wipeClipVectors 清的是整个 clip 空间,分块行同空间,一并清掉
+    func removeAllPhotoTiles() throws { try serialized {
+        try exec("DELETE FROM items WHERE kind = 'photoTile'")
+    } }
+
     func counts() throws -> [ItemKind: Int] { try serialized {
         guard let db else { return [:] }
+        // 批170:photoTile(截图分块向量)也不进资料库页的计数
         let stmt = try prepare("""
         SELECT kind, COUNT(DISTINCT ref_key) FROM items
-        WHERE kind NOT IN ('photoLabel','userTag') GROUP BY kind
+        WHERE kind NOT IN ('photoLabel','userTag','photoTile') GROUP BY kind
         """)
         defer { sqlite3_finalize(stmt) }
         var out: [ItemKind: Int] = [:]

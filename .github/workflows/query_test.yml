@@ -10,7 +10,9 @@ on:
       - "MediaSeek/Core/QueryUnderstanding.swift"
       - "scripts/query_understanding_test.swift"
       - "MediaSeek/Core/TileGeometry.swift"
+      - "MediaSeek/Core/TileRule.swift"
       - "scripts/tile_geometry_test.swift"
+      - "scripts/sim_photo_tiles_test.py"
       - ".github/workflows/query_test.yml"
   push:
     branches: [main]
@@ -18,7 +20,9 @@ on:
       - "MediaSeek/Core/QueryUnderstanding.swift"
       - "scripts/query_understanding_test.swift"
       - "MediaSeek/Core/TileGeometry.swift"
+      - "MediaSeek/Core/TileRule.swift"
       - "scripts/tile_geometry_test.swift"
+      - "scripts/sim_photo_tiles_test.py"
       - ".github/workflows/query_test.yml"
 
 jobs:
@@ -39,10 +43,16 @@ jobs:
             scripts/query_understanding_test.swift -o /tmp/qtest
           /tmp/qtest
 
-      # 批167(分块取证用的整数切块):同样只依赖 Foundation,ubuntu 直接跑。
-      # 不变量=块数固定、恰好铺满、不重叠、余数并进最后一块、行优先编号
-      - name: 编译并运行分块几何断言(批167)
+      # 批167(分块取证用的整数切块)+ 批170(截图复核线表):同样只依赖 Foundation,ubuntu 直接跑。
+      # 不变量=块数固定、恰好铺满、不重叠、余数并进最后一块、行优先编号、空白块判定;
+      # 线表=用 3 (29) 装机取证实测的块分数算用户那句「汽车 海滩」,结果必须是左留、鹈鹕留、中去
+      - name: 编译并运行分块几何与截图复核线表断言(批167/170)
         run: |
-          swiftc -O MediaSeek/Core/TileGeometry.swift \
+          swiftc -O MediaSeek/Core/TileGeometry.swift MediaSeek/Core/TileRule.swift \
             scripts/tile_geometry_test.swift -o /tmp/tilegeom
           /tmp/tilegeom
+
+      # 批170(截图分块向量的存储层 SQL 同构模拟,与 VectorStore 里的语句逐条相同):
+      # 记账行 / 最高块 / 换模型与算法版本清理 / 删照片清旧行 / 事务回滚
+      - name: 运行截图分块存储模拟(批170)
+        run: python3 scripts/sim_photo_tiles_test.py
