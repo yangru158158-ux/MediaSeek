@@ -408,11 +408,22 @@
    `scripts/app_self_text_test.swift`(13 项)、`scripts/sim_app_self_test.py`(23 项,SQL 与判定同构);
    本机可用桩模块对 `VectorStore.swift` 做类型检查(AppData scratch `stub_sqlite\run.cmd`)。
    批176:没有「智搜」标题的页(人物归组 / 资料库 / 设置——3 (35) 装机裸搜「人 火车」第一名就是人物归组页的截图)
-   靠底部页签栏「搜索」「资料库」「设置」三个词都在来认,SQL 预筛两支(智 / 资料库);断言 20 项。
+   靠底部页签栏「搜索」「资料库」「设置」三个词都在来认;批178 再补照片详情页(弹层,标题栏和页签栏都拍不到)的
+   「我的标签」。SQL 预筛三支(智 / 资料库 / 我的标签,与 `AppSelfText.sqlKeys` 一致,断言守着);判定断言 26 项。
    批177(用户认同「app 自己的截图不从文字通道进来」):`VectorStore.searchOCR` / `searchOCRText` 加 `includeAppSelf`
    (默认 false = 不含 App 自身),只有显式「文字:」前缀的两条路传 true(searchScoped 的 .text 分支、runMainSearch
    逐词 OCR 分支按 `spec.channel == .text`);语义:多词的文字交集、裸搜、地名那几处走默认。模拟 26 项。
    **新增读 OCR 文字的通道时别忘这两道默认值**:要找得到 App 自身的截图,得像「文字:」那样显式传 true。
+18. **裸搜多词 = 且在前 + 视频 + 过线的尾巴照片 + 文字(批178,用户「做吧」)**——`runBareSearch` 的多词分支
+   在 `searchScoped(phraseRecall)` 之后再跑一遍 `runMainSearch(spec: .semantic)`(与「语义:」同一套),
+   `mergeBareWithAnd` 合并:①「且」的画面结果(去掉它自带的文字命中)→ ②视频(裸搜整句那份里过了帧护栏的
+   + 帧的牌命中**任一**画面词的,`allVideoFrameLabels` 逐行 `labelTokensMatchCount`)→ ③尾巴照片(裸搜整句那份里
+   不在「且」里的照片,逐词 `tailPassingRefs`:绝对分 ≥ 0.08×gate 且 z ≥ `SiglipWordGate` 的线——**视频没有
+   逐词分数,不套这条线**)→ 其他 → ④文字命中(裸搜整句那份的)。显示分 `BareMergeScale`:每组最高 = 上一组
+   最低 × 0.9。**只对全部词都是画面词的句子生效**(`bareVisualWords` 词数 == 总词数;含人名 / 地名 / 数字的不合并,
+   精确证据不能被补充项绕过);结果内搜索、文件范围不合并。diag「裸搜合并[词组] 且= 视频= 尾巴=a/b 其他= 文字=」。
+   测试 `scripts/bare_merge_scale_test.swift`(9 项)。SearchEngine 完整目标本机编不了——改这一段后云端编译
+   必须绿、装机必看「裸搜合并」行。
    装机判据:diag 多一行「App自身截图[词组] 全库=N 张(画面结果里已排除) ref(文字开头)…」;
    「语义:汽车 海滩」= 1 张(「桥 美女」结果页那张 F931F33E 被认出,OCR 开头带「智搜」)。
 16. **裸搜多词的整句不再过专名闸(批174)**——`searchScoped` 把画面词拼成一句后送进

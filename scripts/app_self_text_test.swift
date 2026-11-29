@@ -72,8 +72,21 @@ enum AppSelfTextTest {
                    "判定为真的串一定过得了 SQL 预筛:\(sample)")
         }
 
+        // 5. 批178(3 (36) 取证表:「人 火车」里还有一张照片详情页的截图——用户发我看的那张放大图):
+        //    详情页是弹层,标题栏和页签栏都拍不到,靠页面里「我的标签(人名/主题,可用于搜索)」那一行认
+        let detailPage = "5:44 拍摄日期：2018年6月24日 13:24 香港迪士尼乐园 大嶼山 尺寸:3,024 × 4,032 在「照片」App 中打开 我的标签(人名/主题,可用于搜索) 添加"
+        expect(AppSelfText.isAppSelf(ocr: detailPage), "照片详情页的截图靠「我的标签」认出")
+        expect(!AppSelfText.isAppSelf(ocr: "拍摄日期：2018年6月24日 在「照片」App 中打开"),
+               "系统相册也会有的字(拍摄日期 / 在「照片」App 中打开)单独不算")
+        expect(AppSelfText.sqlKeys == ["智", "资料库", "我的标签"],
+               "SQL 预筛的词与 VectorStore 里的三支 LIKE 一致")
+        for sample in [detailPage, peoplePage, "我的标签"] {
+            expect(AppSelfText.isAppSelf(ocr: sample) && AppSelfText.passesSqlPrefilter(ocr: sample),
+                   "判定为真的串一定过得了 SQL 预筛:\(sample.prefix(12))")
+        }
+
         if failed.isEmpty {
-            print("PASS: App 自身截图判定 \(passed) 项断言全部通过(真 OCR / 拆开的两个字 / 相近字不算 / 预筛首字一致 / 页签栏三个词)")
+            print("PASS: App 自身截图判定 \(passed) 项断言全部通过(真 OCR / 拆开的两个字 / 相近字不算 / 预筛词一致 / 页签栏三个词 / 详情页「我的标签」)")
         } else {
             print("FAIL: App 自身截图判定 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }

@@ -21,6 +21,8 @@ on:
       - "MediaSeek/Core/VectorStore.swift"
       - "MediaSeek/Core/SearchFeatureLog.swift"
       - "scripts/search_feature_row_test.swift"
+      - "MediaSeek/Core/BareMergeScale.swift"
+      - "scripts/bare_merge_scale_test.swift"
       - ".github/workflows/query_test.yml"
   push:
     branches: [main]
@@ -39,6 +41,8 @@ on:
       - "MediaSeek/Core/VectorStore.swift"
       - "MediaSeek/Core/SearchFeatureLog.swift"
       - "scripts/search_feature_row_test.swift"
+      - "MediaSeek/Core/BareMergeScale.swift"
+      - "scripts/bare_merge_scale_test.swift"
       - ".github/workflows/query_test.yml"
 
 jobs:
@@ -100,3 +104,11 @@ jobs:
           swiftc -O MediaSeek/Core/SearchFeatureLog.swift \
             scripts/search_feature_row_test.swift -o /tmp/featurerow
           /tmp/featurerow
+
+      # 批178(裸搜多词 = 且在前 + 视频 + 过线的尾巴照片 + 文字):合并时的显示分算法只依赖 Foundation——
+      # 每组最高分 = 上一组最低分的 0.9,组内比例不变,整条链从高到低
+      - name: 编译并运行裸搜合并显示分断言(批178)
+        run: |
+          swiftc -O MediaSeek/Core/BareMergeScale.swift \
+            scripts/bare_merge_scale_test.swift -o /tmp/baremerge
+          /tmp/baremerge

@@ -12,8 +12,9 @@ import Foundation
 /// - 搜索页标题栏的「智搜」(SearchView 的 navigationTitle);
 /// - 每页底部页签栏的「搜索」「资料库」「设置」三个都在(RootView 的 TabView)——批176 补:
 ///   3 (35) 装机裸搜「人 火车」第一名是「人物归组」页的截图,那一页标题是「人物归组」不是「智搜」,
-///   只认「智搜」就漏了(资料库 / 人物归组 / 设置页同理)。
-/// 排除在 VectorStore 里做(search / searchRelative / 标签牌);文字通道不动:搜图里的字还能找到它。
+///   只认「智搜」就漏了(资料库 / 人物归组 / 设置页同理);
+/// - 照片详情页(弹层)里的「我的标签」——批178 补,那一页标题栏和页签栏都拍不到。
+/// 排除在 VectorStore 里做(search / searchRelative / 标签牌);文字通道自批177 起也不进(「文字:」前缀除外)。
 enum AppSelfText {
     /// App 的名字;App 改名时这里要跟着改
     static let marker = "智搜"
@@ -23,14 +24,25 @@ enum AppSelfText {
     static let tabBarMarkers = ["搜索", "资料库", "设置"]
     /// 页签栏三个词里最少见的一个,SQL 预筛用
     static let tabBarKey = "资料库"
+    /// 照片详情页(批178 补:3 (36) 取证表里「人 火车」还有一张它的截图——用户发我看的那张放大图)是一个
+    /// 弹层,标题栏和页签栏都拍不到,只有页面里「我的标签(人名/主题,可用于搜索)」这一行(Components.swift)
+    static let detailMarker = "我的标签"
+    /// SQL 预筛用的词:命中任何一个才进 Swift 侧判定(三支 LIKE)
+    static let sqlKeys = ["智", "资料库", "我的标签"]
 
     /// 一行 OCR 正文是不是 App 自身的图:去掉所有空白再找——Vision 会把两个字的标题读成两行,
     /// 或中间夹空格。调用方只传 OCR 正文(VectorStore.splitSpeech 的 ocr 段):视频的语音转写里
     /// 提到「智搜」不算
     static func isAppSelf(ocr: String) -> Bool {
         let squashed = squash(ocr)
-        if squashed.contains(marker) { return true }
+        if squashed.contains(marker) || squashed.contains(detailMarker) { return true }
         return tabBarMarkers.allSatisfy { squashed.contains($0) }
+    }
+
+    /// 这行 OCR 能不能过 SQL 预筛(isAppSelf 为真的串一定能过——断言守着这一点)
+    static func passesSqlPrefilter(ocr: String) -> Bool {
+        let squashed = squash(ocr)
+        return sqlKeys.contains { squashed.contains($0) }
     }
 
     /// 去掉所有空白(空格 / 换行 / 制表符 / 全角空格……)

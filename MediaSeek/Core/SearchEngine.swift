@@ -641,6 +641,21 @@ final class SearchEngine {
             let scoped = try await searchScoped(spec: andSpec, scope: scope, topK: topK,
                                                 siglip: siglip, within: among,
                                                 dateRange: dateRange, phraseRecall: true)
+            // 批178(用户 2026-11-29「做吧」):全部词都是画面词、全局、非文件范围时,把「语义:」那份
+            // (且)放在最前,再接视频、过线的尾巴照片、文字——见 mergeBareWithAnd。
+            // 含人名 / 地名 / 数字等非画面词的句子不合并(精确证据不能被补充项绕过),照旧逐词求交
+            let visualWords = bareVisualWords(query)
+            if among == nil, scope != .file, let siglip,
+               visualWords.count == Self.splitTerms(query).count {
+                let gate = await MainActor.run { models.siglipGateScale }
+                let andOutcome = try await runMainSearch(
+                    query: query, spec: QuerySpec(connector: .none, channel: .semantic, body: query),
+                    semanticOnly: true, scope: scope, topK: topK, siglip: siglip,
+                    dateRange: dateRange, placeRegion: placeRegion, placeLabel: placeLabel)
+                return mergeBareWithAnd(query: query, scoped: scoped, andOutcome: andOutcome,
+                                        words: visualWords, siglip: siglip, gate: gate,
+                                        scope: scope, topK: topK, dateRange: dateRange)
+            }
             return SearchOutcome(hits: scoped.hits, textIDs: scoped.textIDs,
                                  timeLabel: dateRange?.label, placeLabel: placeLabel,
                                  note: Self.andNote(scoped.ignored))
@@ -649,6 +664,127 @@ final class SearchEngine {
                                        scope: scope, topK: topK, siglip: siglip,
                                        dateRange: dateRange, placeRegion: placeRegion,
                                        placeLabel: placeLabel, among: among)
+    }
+
+    /// 批178:裸搜多词里的画面词——与 searchScoped 判 visualIndexes 同一判据(不含数字、不是地名、
+    /// 不被人名 / 专名闸跳过),只是地名按 barePlace 判、不等地理编码
+    private func bareVisualWords(_ query: String) -> [String] {
+        Self.splitTerms(query).filter {
+            !Self.containsDigit($0) && QueryUnderstanding.barePlace($0) == nil
+                && !siglipSkipped(QueryUnderstanding.simplified($0))
+        }
+    }
+
+    /// 批178:把「语义:」那份(且)与裸搜整句那份合并。依据 = 3 (35) / 3 (36) 的取证表:三句里错的
+    /// 尾巴项都有一个词 z ≤ 0.3(渡船、下载截图、海边秋千……),对的尾巴项两个词 z ≥ 1.4(人群照、
+    /// 被精选线挡掉的那张猫);猫咪 小狗 只有原生语义带 2 条视频(帧标签命中任一词);人 火车「且」
+    /// 漏了 3 张人群照。四组依次排:且 → 视频 → 尾巴照片 → 其他 → 文字,显示分见 BareMergeScale。
+    /// 「语义:」那份自带的文字命中不用(裸搜整句那份的文字命中是同一批,以它为准)
+    private func mergeBareWithAnd(query: String, scoped: SearchOutcome, andOutcome: SearchOutcome,
+                                  words: [String], siglip: SigLIPEmbedder, gate: Float,
+                                  scope: SearchScope, topK: Int, dateRange: QueryDateRange?) -> SearchOutcome {
+        let andText = andOutcome.textIDs
+        let scopedText = scoped.textIDs
+        var head: [DisplayHit] = []
+        for h in andOutcome.hits where !andText.contains(h.id) { head.append(h) }
+        let headKeys = Set(head.map(\.refKey))
+        var text: [DisplayHit] = []
+        var videos: [DisplayHit] = []
+        var tailPhotos: [DisplayHit] = []
+        var others: [DisplayHit] = []
+        for h in scoped.hits where !headKeys.contains(h.refKey) {
+            if scopedText.contains(h.id) { text.append(h) }
+            else if h.kind == .videoFrame || h.kind == .videoFrameLabel { videos.append(h) }
+            else if h.kind == .photo { tailPhotos.append(h) }
+            else { others.append(h) }
+        }
+        // ② 帧的牌命中任一画面词的视频(与主管线的视频帧标签通道同构,只是按「任一词」收)
+        if scope == .all || scope == .video, let rows = try? store.allVideoFrameLabels() {
+            let videoKeys = Set(videos.map(\.refKey))
+            let tokenSets = words.map { QueryUnderstanding.labelTokens($0) }.filter { !$0.isEmpty }
+            var scored: [(refKey: String, title: String, matches: Int)] = []
+            for row in rows where !headKeys.contains(row.refKey) && !videoKeys.contains(row.refKey) {
+                var best = 0
+                for tokens in tokenSets {
+                    best = max(best, QueryUnderstanding.labelTokensMatchCount(tokens, row.title))
+                }
+                if best > 0 { scored.append((row.refKey, row.title, best)) }
+            }
+            let labelHits: [SearchHit] = scored.sorted { $0.matches > $1.matches }.prefix(topK).map {
+                SearchHit(kind: .videoFrameLabel, refKey: $0.refKey, frameIndex: 0, space: "label",
+                          title: $0.title, date: nil, score: Float($0.matches), color: nil)
+            }
+            videos.append(contentsOf: resolve(labelHits, dateRange: dateRange))
+        }
+        // ③ 尾巴照片:每个画面词都过得了自己那条线
+        let candidates = tailPhotos.count
+        let passing = tailPassingRefs(tailPhotos.map(\.refKey), words: words, siglip: siglip, gate: gate)
+        tailPhotos = tailPhotos.filter { passing.contains($0.refKey) }
+        // 显示分:每组最高 = 上一组最低 × 0.9
+        head = Self.rescaledGroup(head, top: BareMergeScale.nextTop(previousMin: nil))
+        var lowest = head.map(\.score).min()
+        videos = Self.rescaledGroup(videos, top: BareMergeScale.nextTop(previousMin: lowest))
+        lowest = min(lowest ?? 1.0, videos.map(\.score).min() ?? 1.0)
+        tailPhotos = Self.rescaledGroup(tailPhotos, top: BareMergeScale.nextTop(previousMin: lowest))
+        others = Self.rescaledGroup(others, top: BareMergeScale.nextTop(previousMin: lowest))
+        lowest = min(lowest ?? 1.0, (tailPhotos + others).map(\.score).min() ?? 1.0)
+        text = Self.rescaledGroup(text, top: BareMergeScale.nextTop(previousMin: lowest))
+        var merged: [DisplayHit] = []
+        merged.append(contentsOf: head)
+        merged.append(contentsOf: videos)
+        merged.append(contentsOf: tailPhotos)
+        merged.append(contentsOf: others)
+        merged.append(contentsOf: text)
+        IndexingCoordinator.DiagLog.shared.event(
+            "裸搜合并[\(query)] 且=\(head.count) 视频=\(videos.count) 尾巴=\(tailPhotos.count)/\(candidates) 其他=\(others.count) 文字=\(text.count)")
+        return SearchOutcome(hits: merged, textIDs: Set(text.map(\.id)),
+                             timeLabel: andOutcome.timeLabel ?? scoped.timeLabel,
+                             placeLabel: andOutcome.placeLabel ?? scoped.placeLabel,
+                             note: merged.isEmpty ? Self.andNote(scoped.ignored) : nil)
+    }
+
+    private static func reScored(_ h: DisplayHit, _ score: Float) -> DisplayHit {
+        DisplayHit(id: h.id, refKey: h.refKey, target: h.target, kind: h.kind, title: h.title,
+                   score: score, date: h.date, color: h.color)
+    }
+
+    /// 一组结果按 BareMergeScale 拉直显示分(最高 = top),顺序不变
+    private static func rescaledGroup(_ hits: [DisplayHit], top: Float) -> [DisplayHit] {
+        let scores = BareMergeScale.rescale(hits.map(\.score), top: top)
+        var out: [DisplayHit] = []
+        out.reserveCapacity(hits.count)
+        for (i, h) in hits.enumerated() { out.append(reScored(h, scores[i])) }
+        return out
+    }
+
+    /// 批178:尾巴照片的逐词过线——查询里每个画面词在该照片上的 SigLIP 绝对分 ≥ 地板(0.08×gate)、
+    /// 相对分 z ≥ 自己那条线(SiglipWordGate,与「语义:」多词里 SigLIP 词的卡线同一条)。任一个词
+    /// 不过就不算;模型给不出向量时一张不放。「认得清」的张数每个词一次进程只数一次(有缓存)
+    private func tailPassingRefs(_ refs: [String], words: [String], siglip: SigLIPEmbedder,
+                                 gate: Float) -> Set<String> {
+        guard !refs.isEmpty, let refVecs = try? relativeReferenceVectors(siglip) else { return [] }
+        let refSet = Set(refs)
+        let floor: Float = 0.08 * gate
+        var kept = refSet
+        for t in words {
+            guard let q = try? siglip.embedQuery(Self.siglipQuery(t, nativeZh: true)) else { return [] }
+            let trusted = siglipWordTrustedCount(t, query: q, floor: floor, space: siglip.space,
+                                                 store: store, refVecs: refVecs)
+            let line = SiglipWordGate.line(trustedCount: trusted)
+            let absScore = Dictionary(((try? store.search(
+                space: siglip.space, kinds: [.photo], query: q,
+                limit: max(4000, refs.count * 8), minScore: -1, among: refSet)) ?? [])
+                .map { ($0.refKey, $0.score) }, uniquingKeysWith: { max($0, $1) })
+            var z: [String: Float] = [:]
+            if let rows = try? store.searchRelative(
+                space: siglip.space, kinds: [.photo], query: q, refs: refVecs,
+                limit: max(refs.count, 1), minAbs: -1,
+                minZ: -Float.greatestFiniteMagnitude, only: refs) {
+                for r in rows { z[r.hit.refKey] = r.z }
+            }
+            kept = Set(kept.filter { (absScore[$0] ?? -1) >= floor && (z[$0] ?? -99) >= line })
+        }
+        return kept
     }
 
     /// 门槛阶梯的降档判据(第六十二批):「捞到 0 条才降档」→「捞不足 30 条
