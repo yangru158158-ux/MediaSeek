@@ -232,7 +232,7 @@ final class SearchEngine {
     /// 并在 diag 留一行摘要。同一句话三种写法各搜一次,离线就能算出各模式的交集与差集、差在哪一项
     /// 分数上——不靠肉眼在几百张里比。
     /// 3 (34) 装机的由头:阳光 沙滩 裸搜 27 / 语义: 227 / 原生语义: 353,用户说分不出哪种更对。
-    /// 只记照片的分数(视频帧 / 文件不参与多词语义);单字查询与结果内搜索不记。
+    /// 只记照片与视频帧的分数(文件不参与多词语义;视频取各帧里最高的);单字查询与结果内搜索不记。
     /// 在搜索返回之后的后台任务里跑:每词两次全库扫描(绝对分 + 只对结果集算 z),两三个词约 0.1 秒
     private func searchFeatureBlock(raw: String, outcome: SearchOutcome, siglip: SigLIPEmbedder?,
                                     store: VectorStore) -> (block: String, summary: String)? {
@@ -253,23 +253,28 @@ final class SearchEngine {
         let full = Array(outcome.hits.prefix(Self.featureRowLimit))
         let rest = outcome.hits.dropFirst(Self.featureRowLimit)
         var features: [String: String] = [:]
-        let photoRefs = Set(full.filter { $0.kind == .photo }.map(\.refKey))
-        if let siglip, !photoRefs.isEmpty {
-            let refList = Array(photoRefs)
+        // 批179:视频也记分数(帧里最高的那个)——3 (38) 装机「汽车 海滩」的视频规则要靠它定,
+        // 之前只给照片算,视频那列是空的
+        let scoredRefs = Set(full.filter {
+            $0.kind == .photo || $0.kind == .videoFrame || $0.kind == .videoFrameLabel
+        }.map(\.refKey))
+        if let siglip, !scoredRefs.isEmpty {
+            let refList = Array(scoredRefs)
             var parts: [String: [String]] = [:]
             for t in terms {
                 guard let q = try? siglip.embedQuery(Self.siglipQuery(t, nativeZh: true)) else { continue }
                 let absScore = Dictionary(((try? store.search(
-                    space: siglip.space, kinds: [.photo], query: q,
-                    limit: max(4000, refList.count * 8), minScore: -1, among: photoRefs)) ?? [])
+                    space: siglip.space, kinds: [.photo, .videoFrame], query: q,
+                    limit: max(4000, refList.count * 8), minScore: -1, among: scoredRefs)) ?? [])
                     .map { ($0.refKey, $0.score) }, uniquingKeysWith: { max($0, $1) })
                 var z: [String: Float] = [:]
                 if let refVecs = try? relativeReferenceVectors(siglip),
                    let rows = try? store.searchRelative(
-                    space: siglip.space, kinds: [.photo], query: q, refs: refVecs,
-                    limit: max(refList.count, 1), minAbs: -1,
+                    space: siglip.space, kinds: [.photo, .videoFrame], query: q, refs: refVecs,
+                    limit: max(refList.count * 12, 1), minAbs: -1,
                     minZ: -Float.greatestFiniteMagnitude, only: refList) {
-                    for r in rows { z[r.hit.refKey] = r.z }
+                    // 一条视频有多帧:取 z 最高的那帧
+                    for r in rows { z[r.hit.refKey] = max(z[r.hit.refKey] ?? -99, r.z) }
                 }
                 for r in refList {
                     parts[r, default: []].append(SearchFeatureRow.feature(t, abs: absScore[r], z: z[r]))
@@ -654,7 +659,7 @@ final class SearchEngine {
                     dateRange: dateRange, placeRegion: placeRegion, placeLabel: placeLabel)
                 return mergeBareWithAnd(query: query, scoped: scoped, andOutcome: andOutcome,
                                         words: visualWords, siglip: siglip, gate: gate,
-                                        scope: scope, topK: topK, dateRange: dateRange)
+                                        dateRange: dateRange)
             }
             return SearchOutcome(hits: scoped.hits, textIDs: scoped.textIDs,
                                  timeLabel: dateRange?.label, placeLabel: placeLabel,
@@ -677,14 +682,18 @@ final class SearchEngine {
 
     /// 批178:把「语义:」那份(且)与裸搜整句那份合并。依据 = 3 (35) / 3 (36) 的取证表:三句里错的
     /// 尾巴项都有一个词 z ≤ 0.3(渡船、下载截图、海边秋千……),对的尾巴项两个词 z ≥ 1.4(人群照、
-    /// 被精选线挡掉的那张猫);猫咪 小狗 只有原生语义带 2 条视频(帧标签命中任一词);人 火车「且」
-    /// 漏了 3 张人群照。四组依次排:且 → 视频 → 尾巴照片 → 其他 → 文字,显示分见 BareMergeScale。
-    /// 「语义:」那份自带的文字命中不用(裸搜整句那份的文字命中是同一批,以它为准)
+    /// 被精选线挡掉的那张猫);人 火车「且」漏了 3 张人群照。四组依次排:且 → 视频 → 尾巴照片 →
+    /// 其他 → 文字,显示分见 BareMergeScale。「语义:」那份自带的文字命中不用(裸搜整句那份的
+    /// 文字命中是同一批,以它为准)。
+    /// 批179(3 (38) 装机,用户:「汽车海滩几乎把所有车的视频,或者有海视频都加进去了」):视频只留裸搜
+    /// 整句那份里过了帧护栏的(整句很像,缆车视频就是这么进来的)。批178 另收的「帧的牌命中任一画面词
+    /// 的视频」去掉——「汽车 海滩」的 74 个结果里 72 条是它收的(有车或有海标签的视频全进来,还按帧
+    /// 重复),而词面分不清「猫咪 小狗」(任一词合理)和「汽车 海滩」(要且)。
     private func mergeBareWithAnd(query: String,
                                   scoped: (hits: [DisplayHit], textIDs: Set<String>, ignored: [String]),
                                   andOutcome: SearchOutcome,
                                   words: [String], siglip: SigLIPEmbedder, gate: Float,
-                                  scope: SearchScope, topK: Int, dateRange: QueryDateRange?) -> SearchOutcome {
+                                  dateRange: QueryDateRange?) -> SearchOutcome {
         let andText = andOutcome.textIDs
         let scopedText = scoped.textIDs
         var head: [DisplayHit] = []
@@ -700,24 +709,6 @@ final class SearchEngine {
             else if h.kind == .photo { tailPhotos.append(h) }
             else { others.append(h) }
         }
-        // ② 帧的牌命中任一画面词的视频(与主管线的视频帧标签通道同构,只是按「任一词」收)
-        if scope == .all || scope == .video, let rows = try? store.allVideoFrameLabels() {
-            let videoKeys = Set(videos.map(\.refKey))
-            let tokenSets = words.map { QueryUnderstanding.labelTokens($0) }.filter { !$0.isEmpty }
-            var scored: [(refKey: String, title: String, matches: Int)] = []
-            for row in rows where !headKeys.contains(row.refKey) && !videoKeys.contains(row.refKey) {
-                var best = 0
-                for tokens in tokenSets {
-                    best = max(best, QueryUnderstanding.labelTokensMatchCount(tokens, row.title))
-                }
-                if best > 0 { scored.append((row.refKey, row.title, best)) }
-            }
-            let labelHits: [SearchHit] = scored.sorted { $0.matches > $1.matches }.prefix(topK).map {
-                SearchHit(kind: .videoFrameLabel, refKey: $0.refKey, frameIndex: 0, space: "label",
-                          title: $0.title, date: nil, score: Float($0.matches), color: nil)
-            }
-            videos.append(contentsOf: resolve(labelHits, dateRange: dateRange))
-        }
         // ③ 尾巴照片:每个画面词都过得了自己那条线
         let candidates = tailPhotos.count
         let passing = tailPassingRefs(tailPhotos.map(\.refKey), words: words, siglip: siglip, gate: gate)
@@ -732,14 +723,18 @@ final class SearchEngine {
         lowest = min(lowest ?? 1.0, (tailPhotos + others).map(\.score).min() ?? 1.0)
         text = Self.rescaledGroup(text, top: BareMergeScale.nextTop(previousMin: lowest))
         var merged: [DisplayHit] = []
-        merged.append(contentsOf: head)
-        merged.append(contentsOf: videos)
-        merged.append(contentsOf: tailPhotos)
-        merged.append(contentsOf: others)
-        merged.append(contentsOf: text)
+        var mergedTextIDs = Set<String>()
+        var seen = Set<String>()
+        for h in head + videos + tailPhotos + others + text {
+            // 同一张 / 同一条视频只出现一次(各组之间按 refKey 去重,留先出现的那组)
+            if seen.insert(h.refKey).inserted {
+                merged.append(h)
+                if scopedText.contains(h.id) { mergedTextIDs.insert(h.id) }
+            }
+        }
         IndexingCoordinator.DiagLog.shared.event(
             "裸搜合并[\(query)] 且=\(head.count) 视频=\(videos.count) 尾巴=\(tailPhotos.count)/\(candidates) 其他=\(others.count) 文字=\(text.count)")
-        return SearchOutcome(hits: merged, textIDs: Set(text.map(\.id)),
+        return SearchOutcome(hits: merged, textIDs: mergedTextIDs,
                              timeLabel: andOutcome.timeLabel ?? dateRange?.label,
                              placeLabel: andOutcome.placeLabel,
                              note: merged.isEmpty ? Self.andNote(scoped.ignored) : nil)
