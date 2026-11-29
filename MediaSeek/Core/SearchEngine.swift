@@ -1043,7 +1043,7 @@ final class SearchEngine {
                                 minZ: -Float.greatestFiniteMagnitude, only: refs) {
                                 for r in rows { zby[r.hit.refKey] = r.z }
                             }
-                            let trusted = Self.siglipWordTrustedCount(
+                            let trusted = siglipWordTrustedCount(
                                 t, query: qw, floor: floor, space: siglip.space, store: store, refVecs: refVecs)
                             let line = SiglipWordGate.line(trustedCount: trusted)
                             kept = wh.filter { (zby[$0.refKey] ?? -99) >= line }
