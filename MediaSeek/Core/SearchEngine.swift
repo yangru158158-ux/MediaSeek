@@ -1143,10 +1143,28 @@ final class SearchEngine {
                                         key: ref, role: "参照·\(w)", db: [w: refineBands[j][ref] ?? -1]))
                                 }
                             }
-                            let probeWords = hardWords.map { (word: $0, query: Self.siglipQuery($0, nativeZh: nativeZh)) }
+                            // 提示语(批168):每个精确词 = 中文原词 + 各英文标签键(car / automobile / vehicle…)
+                            // + 各键的中文名里与原词不同的——量「英文提示语压不压得住截图里中文字的抬升」
+                            // 「vehicle 认不认自行车」。只用中文原词的结果(3 (27)):真汽车块 0.152~0.167、
+                            // 有汽车缩略图的截图 0.143、没有汽车但带字的截图 0.123、自行车 0.121
+                            var probePrompts: [TileProbe.Prompt] = []
+                            for w in hardWords {
+                                // 中文提示语一律走原生模板(与搜索里中文词的问法相同)
+                                probePrompts.append(TileProbe.Prompt(
+                                    label: w, query: QueryUnderstanding.nativeSiglipQuery(w)))
+                                for key in QueryUnderstanding.labelTokens(w).sorted() where LabelZh.zh[key] != nil {
+                                    probePrompts.append(TileProbe.Prompt(
+                                        label: "\(w)·\(key)", query: "This is a photo of \(key)."))
+                                    if let zh = LabelZh.zh[key], zh != w,
+                                       !probePrompts.contains(where: { $0.label == zh }) {
+                                        probePrompts.append(TileProbe.Prompt(
+                                            label: zh, query: QueryUnderstanding.nativeSiglipQuery(zh)))
+                                    }
+                                }
+                            }
                             let probeQuery = query, probeModels = models, probePhoto = photo, probeSiglip = siglip
                             Task.detached(priority: .utility) {
-                                await TileProbe.run(query: probeQuery, targets: probeTargets, words: probeWords,
+                                await TileProbe.run(query: probeQuery, targets: probeTargets, prompts: probePrompts,
                                                     models: probeModels, photo: probePhoto, siglip: probeSiglip)
                             }
                         }

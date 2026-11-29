@@ -362,6 +362,6 @@
    用 `IndexingCoordinator.downscaled(to: 320)`,与索引同一条链路——否则块分数与库分不可比;
    ②图像塔只认 `models.ensureImageTower()` 的返回值,未就绪就记一行跳过,不硬等;
    ③同一次进程里同一 (ref, 词组) 只量一次(State 容器 + 锁);④几何在 `TileGeometry.swift`
-   (只依赖 Foundation),断言 `scripts/tile_geometry_test.swift`(17 项:边长 3...400 全部尺寸穷举
-   铺满、最高块、网格文本),本机 `local_logic_tests.cmd` 与 CI `query_test.yml` 都跑。
+   (只依赖 Foundation),断言 `scripts/tile_geometry_test.swift`(21 项:边长 3...400 全部尺寸穷举
+   铺满、最高块、网格文本、空白块判定),本机 `local_logic_tests.cmd` 与 CI `query_test.yml` 都跑。
    **正式版(块分数怎么变成规矩、索引时预算还是搜索时现算)要等取证日志回来再定,别先写规则。**

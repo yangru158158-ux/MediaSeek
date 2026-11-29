@@ -55,18 +55,54 @@ enum TileGeometry {
     }
 
     /// 网格的一行文本:行内用空格、行间用 " / "(第 0 行在最上);嵌图失败的块与越界的位置记占位符。
-    /// 分数的格式化由调用方给(真机用 String(format: "%.3f"),本机断言给纯字符串拼法)
+    /// 分数的格式化由调用方给(真机用 String(format: "%.3f"),本机断言给纯字符串拼法)。
+    /// blank(i) 为真的块记「空」(批168:空白块不嵌图——3 (27) 实测纯白块对任何词都是 0.040)
     static func gridText(_ scores: [Float?], rows: Int = TileGeometry.rows, cols: Int = TileGeometry.cols,
-                         format: (Float) -> String, placeholder: String = "-") -> String {
+                         blank: [Bool] = [], format: (Float) -> String,
+                         placeholder: String = "-", blankText: String = "空") -> String {
         var lines: [String] = []
         for r in 0..<rows {
             var cells: [String] = []
             for c in 0..<cols {
                 let i = r * cols + c
-                if i < scores.count, let s = scores[i] { cells.append(format(s)) } else { cells.append(placeholder) }
+                if i < blank.count, blank[i] {
+                    cells.append(blankText)
+                } else if i < scores.count, let s = scores[i] {
+                    cells.append(format(s))
+                } else {
+                    cells.append(placeholder)
+                }
             }
             lines.append(cells.joined(separator: " "))
         }
         return lines.joined(separator: " / ")
+    }
+
+    /// 「空白块」的线:小缓冲(每像素 RGBA 各 1 字节,0~255)三个颜色通道标准差的最大值低于它就算空白。
+    /// 取 2.5 的依据:纯色 = 0;只差 1 级灰阶的缓冲 ≈ 0.03;128→135 的缓升 ≈ 2.29(算空白,肉眼也是一片);
+    /// 16 像素宽的一条品红线压在白底上 ≈ 31.6(不算);黑白棋盘 127.5(不算)。
+    /// 3 (27) 实测纯白块对任何词都是 0.040,嵌了也是白嵌
+    static let blankStd: Float = 2.5
+
+    /// 空白块判定(纯函数,本机可测):返回三通道标准差的最大值与是否空白。缓冲不是 4 的倍数按空白处理
+    static func blankStats(_ rgba: [UInt8]) -> (maxStd: Float, isBlank: Bool) {
+        guard rgba.count >= 4, rgba.count % 4 == 0 else { return (0, true) }
+        let n = rgba.count / 4
+        var sum = [Double](repeating: 0, count: 3)
+        var sumsq = [Double](repeating: 0, count: 3)
+        for p in 0..<n {
+            for c in 0..<3 {
+                let v = Double(rgba[p * 4 + c])
+                sum[c] += v
+                sumsq[c] += v * v
+            }
+        }
+        var maxStd: Float = 0
+        for c in 0..<3 {
+            let mean = sum[c] / Double(n)
+            let variance = sumsq[c] / Double(n) - mean * mean
+            maxStd = max(maxStd, Float(max(0, variance).squareRoot()))
+        }
+        return (maxStd, maxStd < blankStd)
     }
 }

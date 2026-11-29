@@ -10,13 +10,19 @@ import Accelerate
 /// 0.137、没有汽车的那张 0.135;分数 / 名次 / 相对分 z 六个量上,该去掉的那张全不比该留的那张差。
 /// 整张图交给图片模型只能得到「混合」分数,看不出「画面里有没有汽车」。
 ///
-/// 做什么:把候选图切成 3×3 块(TileGeometry),每块单独过 SigLIP 图像塔,记下每块对各个词的
-/// 分数、各块嵌图耗时、整图重算分(与库里的整图分对拍,验证这条链路与索引时一致)。先回答两件事:
-/// ①分块能不能把「有 / 没有」分开;②每块嵌图要多少时间(决定正式做法是索引时预算、还是搜索时现算)。
+/// 做什么:把候选图切成 3×3 块(TileGeometry),每块单独过 SigLIP 图像塔,记下每块对各条提示语的
+/// 分数、各块嵌图耗时、整图重算分(与库里的整图分对拍,验证这条链路与索引时一致)。
 ///
-/// 怎么跑:搜索返回之后在后台任务里跑,不挡搜索;图像塔没挂就按需挂(冷启动约 14 秒);嵌图走
-/// IndexingCoordinator.embedWithANERetry(与索引同一个 ANE 闸 + 一次超时重试),逐块串行,不与索引抢;
-/// 同一次进程里同一个 (ref, 词组) 只量一次。链路与索引时一致:取图 → 缩到 320 → 嵌图(向量已归一化)→ 点积。
+/// 批168(3 (27) 装机数据之后的延伸):①每块除了中文原词,再对各个英文标签键提示语打分
+/// (汽车 → car / automobile / vehicle)及其中文名——3 (27) 发现:纯白块对任何词都是 0.040,带中文文字的
+/// 块普遍 0.10~0.127(旅游 App 截图九块全是,却没有汽车),真海滩照片对「汽车」只有 0.06~0.08:
+/// 中文提示语和截图里的中文字「文字对文字」就挺像,把分数整体抬高了;英文提示语压不压得住这种抬升、
+/// 「vehicle」认不认自行车(用户口径:鹈鹕骑自行车算车,可它那块对「汽车」只有 0.121),都要量。
+/// ②空白块不嵌图(TileGeometry.blankStats),省时间。
+///
+/// 怎么跑:搜索返回之后在后台任务里跑,不挡搜索;图像塔没挂就按需挂(冷启动约 13 秒);嵌图走
+/// IndexingCoordinator.embedWithANERetry(与索引同一个 ANE 闸 + 一次超时重试),逐块串行;
+/// 同一次进程里同一 (ref, 提示语组) 只量一次。链路与索引时一致:取图 → 缩到 320 → 嵌图(向量已归一化)→ 点积。
 enum TileProbe {
     /// 与索引时整图的降采样同尺寸(IndexingCoordinator.downscaled(to: 320))
     static let tileSide = 320
@@ -24,12 +30,20 @@ enum TileProbe {
     static let loadMaxPixel: CGFloat = 1536
     /// 一次搜索最多量几张(结果 + 被剔 + 参照)
     static let maxTargets = 8
+    /// 空白判定用的小缓冲边长(每块先缩成 probeSide×probeSide 再算标准差)
+    static let probeSide = 16
 
-    /// 一张要量的图。role 写进日志(结果 / 被剔 / 参照·词);db = 各词在库里的整图分数(没有的词不写)
+    /// 一张要量的图。role 写进日志(结果 / 被剔 / 参照·词);db = 各词在库里的整图分数(键 = 提示语的 label,没有的不写)
     struct Target: Sendable {
         let key: String
         let role: String
         let db: [String: Float]
+    }
+
+    /// 一条提示语:label 写进日志(中文原词就是词本身;英文键形如「汽车·vehicle」)
+    struct Prompt: Sendable {
+        let label: String
+        let query: String
     }
 
     /// 会话内的「量过 / 正在量」名单。值装进 final class 容器(与 IndexingCoordinator.Counter 同一种写法)
@@ -40,9 +54,9 @@ enum TileProbe {
     }
     private static let state = State()
 
-    static func run(query: String, targets: [Target], words: [(word: String, query: String)],
+    static func run(query: String, targets: [Target], prompts: [Prompt],
                     models: ModelManager, photo: PhotoLibraryService, siglip: SigLIPEmbedder) async {
-        let signature = words.map { $0.word }.joined(separator: " ")
+        let signature = prompts.map { $0.label }.joined(separator: " ")
         guard !signature.isEmpty, !targets.isEmpty else { return }
         var pending: [Target] = []
         state.lock.lock()
@@ -65,9 +79,9 @@ enum TileProbe {
             state.lock.unlock()
         }
 
-        var qvecs: [(word: String, vec: [Float])] = []
-        for w in words {
-            if let v = try? siglip.embedQuery(w.query) { qvecs.append((w.word, v)) }
+        var qvecs: [(label: String, vec: [Float])] = []
+        for p in prompts {
+            if let v = try? siglip.embedQuery(p.query) { qvecs.append((p.label, v)) }
         }
         guard !qvecs.isEmpty else {
             IndexingCoordinator.DiagLog.shared.event("分块取证[\(query)] 查询向量取不到,跳过")
@@ -83,7 +97,8 @@ enum TileProbe {
         }
         let towerWaitMs = Date().timeIntervalSince(tTower) * 1000
         IndexingCoordinator.DiagLog.shared.event(String(
-            format: "分块取证[%@] 开始 %d 张(塔等待 %.0fms)", query, pending.count, towerWaitMs))
+            format: "分块取证[%@] 开始 %d 张 %d 条提示语(塔等待 %.0fms)",
+            query, pending.count, qvecs.count, towerWaitMs))
 
         for t in pending {
             if Task.isCancelled { break }
@@ -113,12 +128,24 @@ enum TileProbe {
                 wholeVec = try? await IndexingCoordinator.embedWithANERetry(siglip, whole)
             }
             var tileVecs: [[Float]] = []
+            var tileBlank: [Bool] = []
             var embedMs: [Double] = []
             for r in rects {
                 let rect = CGRect(x: r.x, y: r.y, width: r.w, height: r.h)
-                guard let tile = cg.cropping(to: rect),
-                      let small = IndexingCoordinator.downscaled(tile, to: tileSide) else {
+                guard let tile = cg.cropping(to: rect) else {
                     tileVecs.append([])
+                    tileBlank.append(false)
+                    continue
+                }
+                // 空白块不嵌图(记 nil、日志写「空」)
+                if TileGeometry.blankStats(smallBuffer(tile)).isBlank {
+                    tileVecs.append([])
+                    tileBlank.append(true)
+                    continue
+                }
+                guard let small = IndexingCoordinator.downscaled(tile, to: tileSide) else {
+                    tileVecs.append([])
+                    tileBlank.append(false)
                     continue
                 }
                 let t0 = Date()
@@ -128,27 +155,41 @@ enum TileProbe {
                 } else {
                     tileVecs.append([])
                 }
+                tileBlank.append(false)
             }
+            let blankCount = tileBlank.filter { $0 }.count
             IndexingCoordinator.DiagLog.shared.event(String(
-                format: "分块取证[%@] %@ 截图标记=%@ 图=%dx%d 载图=%.0fms 块=%dx%d",
+                format: "分块取证[%@] %@ 截图标记=%@ 图=%dx%d 载图=%.0fms 块=%dx%d 空白块=%d",
                 query, tag, isScreenshot ? "是" : "否", cg.width, cg.height, loadMs,
-                TileGeometry.cols, TileGeometry.rows))
+                TileGeometry.cols, TileGeometry.rows, blankCount))
             for q in qvecs {
-                // 空块(嵌图失败)记 nil;最高块与网格文本的算法在 TileGeometry 里(本机可测)
+                // 空块(空白或嵌图失败)记 nil;最高块与网格文本的算法在 TileGeometry 里(本机可测)
                 let scores: [Float?] = tileVecs.map { $0.isEmpty ? nil : dot($0, q.vec) }
                 let best = TileGeometry.bestTile(scores)
-                let grid = TileGeometry.gridText(scores, format: { String(format: "%.3f", $0) })
+                let grid = TileGeometry.gridText(scores, blank: tileBlank, format: { String(format: "%.3f", $0) })
                 let wholeText = wholeVec.map { String(format: "%.3f", dot($0, q.vec)) } ?? "-"
-                let dbText = t.db[q.word].map { String(format: "(库%.3f)", $0) } ?? ""
+                let dbText = t.db[q.label].map { String(format: "(库%.3f)", $0) } ?? ""
                 IndexingCoordinator.DiagLog.shared.event(String(
                     format: "分块取证[%@] %@ %@ 整图=%@%@ 块=[%@] 最优=块%d %.3f",
-                    query, tag, q.word, wholeText, dbText, grid, best.index, best.score))
+                    query, tag, q.label, wholeText, dbText, grid, best.index, best.score))
             }
             let avg = embedMs.isEmpty ? 0 : embedMs.reduce(0, +) / Double(embedMs.count)
             IndexingCoordinator.DiagLog.shared.event(String(
                 format: "分块取证[%@] %@ 嵌图=均%.0fms 最慢%.0fms(%d块)",
                 query, tag, avg, embedMs.max() ?? 0, embedMs.count))
         }
+    }
+
+    /// 把一块先缩成 probeSide×probeSide 的 RGBA 小缓冲(空白判定用;画法与 ImagePreprocess.normalizedNCHW 同式)
+    private static func smallBuffer(_ image: CGImage) -> [UInt8] {
+        let side = probeSide
+        var buf = [UInt8](repeating: 0, count: side * side * 4)
+        guard let ctx = CGContext(data: &buf, width: side, height: side,
+                                  bitsPerComponent: 8, bytesPerRow: side * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        return buf
     }
 
     private static func dot(_ a: [Float], _ b: [Float]) -> Float {

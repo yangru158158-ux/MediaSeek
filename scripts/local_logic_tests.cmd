@@ -1,5 +1,5 @@
 @echo off
-rem Local logic assertions (Windows): 141 query-understanding checks + 17 tile-geometry checks
+rem Local logic assertions (Windows): 141 query-understanding checks + 21 tile-geometry checks
 rem + Python mirror + 2.0 image-slot migration state machine (scripts\sim_image_slot_test.py).
 rem Runs in seconds before pushing - no macOS CI queue (created 2026-10-23 after
 rem repeated capacity rejections on macOS runners during US peak hours).
@@ -27,7 +27,7 @@ if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_qtest.exe"
 if errorlevel 1 exit /b 1
 
-echo == Tile geometry 17 assertions (batch 167, local swiftc) ==
+echo == Tile geometry 21 assertions (batch 167/168, local swiftc) ==
 swiftc -O -o "%TEMP%\mediaseek_tilegeom_test.exe" scripts\tile_geometry_test.swift MediaSeek\Core\TileGeometry.swift
 if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_tilegeom_test.exe"

@@ -113,9 +113,49 @@ enum TileGeometryTest {
         // 16. 行列数可变:1×4 一行
         expect(TileGeometry.gridText([1, 2, 3, 4], rows: 1, cols: 4, format: { "\($0)" }) == "1.0 2.0 3.0 4.0",
                "行列数可变:1×4 一行")
+        // 17. 网格文本里的空白块记「空」,嵌图失败的块仍是 "-"
+        expect(TileGeometry.gridText([0.11, nil, 0.135, 0.09, 0.135, nil, 0.10, 0.08, 0.12],
+                                     blank: [false, true, false, false, false, true, false, false, false],
+                                     format: { String(Int(($0 * 1000).rounded())) })
+               == "110 空 135 / 90 135 空 / 100 80 120", "空白块记「空」,与嵌图失败的「-」区分")
+        // 18. 空白判定:纯白 / 纯黑标准差 0;缓冲不是 4 的倍数按空白;alpha 不参与
+        let white = [UInt8](repeating: 255, count: 1024 * 4)
+        let black = [UInt8](repeating: 0, count: 1024 * 4)
+        var alphaOnly = [UInt8](repeating: 0, count: 1024 * 4)
+        for p in 0..<1024 {
+            alphaOnly[p * 4] = 200; alphaOnly[p * 4 + 1] = 200; alphaOnly[p * 4 + 2] = 200
+            alphaOnly[p * 4 + 3] = p % 2 == 0 ? 0 : 255
+        }
+        let sWhite = TileGeometry.blankStats(white), sBlack = TileGeometry.blankStats(black)
+        let sAlpha = TileGeometry.blankStats(alphaOnly)
+        expect(sWhite.maxStd == 0 && sWhite.isBlank && sBlack.isBlank && sAlpha.isBlank
+               && TileGeometry.blankStats([1, 2, 3]).isBlank && TileGeometry.blankStats([]).isBlank,
+               "纯白 / 纯黑 / 只有 alpha 在变 / 坏缓冲 → 空白")
+        // 19. 只差 1 级灰阶、缓升 7 级 → 仍算空白(标准差 < 2.5)
+        var oneOff = white
+        oneOff[0] = 254
+        let sOne = TileGeometry.blankStats(oneOff)
+        var ramp = [UInt8](repeating: 0, count: 1024 * 4)
+        for p in 0..<1024 {
+            ramp[p * 4] = UInt8(128 + p % 8); ramp[p * 4 + 1] = 128; ramp[p * 4 + 2] = 128; ramp[p * 4 + 3] = 255
+        }
+        let sRamp = TileGeometry.blankStats(ramp)
+        expect(sOne.isBlank && sOne.maxStd < 0.05 && sRamp.isBlank && sRamp.maxStd > 2.2 && sRamp.maxStd < 2.4,
+               "差 1 级(标准差 ≈0.03)与缓升 7 级(≈2.29,128→135)都算空白(实际:\(sOne.maxStd) / \(sRamp.maxStd))")
+        // 20. 16 像素宽的一条品红线压在白底上 → 不算空白;黑白棋盘 → 不算空白
+        var line = white
+        for p in 0..<16 { line[p * 4] = 255; line[p * 4 + 1] = 0; line[p * 4 + 2] = 255 }
+        var checker = [UInt8](repeating: 0, count: 1024 * 4)
+        for p in 0..<1024 {
+            let v: UInt8 = (p / 16 + p % 16) % 2 == 0 ? 255 : 0
+            checker[p * 4] = v; checker[p * 4 + 1] = v; checker[p * 4 + 2] = v; checker[p * 4 + 3] = 255
+        }
+        let sLine = TileGeometry.blankStats(line), sChecker = TileGeometry.blankStats(checker)
+        expect(!sLine.isBlank && sLine.maxStd > 25 && sLine.maxStd < 35 && !sChecker.isBlank && sChecker.maxStd > 127,
+               "一条 16 像素的红线(标准差 ≈31.6)与黑白棋盘(127.5)都不算空白(实际:\(sLine.maxStd) / \(sChecker.maxStd))")
 
         if failed.isEmpty {
-            print("PASS: 分块几何 \(passed) 项断言全部通过(块数 / 铺满 / 不重叠 / 余数 / 行优先 / 最小与不可切 / 最高块 / 网格文本)")
+            print("PASS: 分块几何 \(passed) 项断言全部通过(块数 / 铺满 / 不重叠 / 余数 / 行优先 / 最小与不可切 / 最高块 / 网格文本 / 空白判定)")
         } else {
             print("FAIL: 分块几何 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }
