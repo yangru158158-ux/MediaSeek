@@ -34,6 +34,12 @@ if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_tilegeom_test.exe"
 if errorlevel 1 exit /b 1
 
+echo == SigLIP word gate 12 assertions (batch 172, local swiftc) ==
+swiftc -O -o "%TEMP%\mediaseek_wordgate_test.exe" scripts\siglip_word_gate_test.swift MediaSeek\Core\SiglipWordGate.swift
+if errorlevel 1 echo [FAIL] compile error & exit /b 1
+"%TEMP%\mediaseek_wordgate_test.exe"
+if errorlevel 1 exit /b 1
+
 echo == Python mirror exhaustive (dictionary/labels/generic) ==
 python scripts\label_tokens_mirror.py
 if errorlevel 1 exit /b 1

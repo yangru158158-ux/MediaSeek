@@ -13,6 +13,8 @@ on:
       - "MediaSeek/Core/TileRule.swift"
       - "scripts/tile_geometry_test.swift"
       - "scripts/sim_photo_tiles_test.py"
+      - "MediaSeek/Core/SiglipWordGate.swift"
+      - "scripts/siglip_word_gate_test.swift"
       - ".github/workflows/query_test.yml"
   push:
     branches: [main]
@@ -23,6 +25,8 @@ on:
       - "MediaSeek/Core/TileRule.swift"
       - "scripts/tile_geometry_test.swift"
       - "scripts/sim_photo_tiles_test.py"
+      - "MediaSeek/Core/SiglipWordGate.swift"
+      - "scripts/siglip_word_gate_test.swift"
       - ".github/workflows/query_test.yml"
 
 jobs:
@@ -56,3 +60,11 @@ jobs:
       # 记账行 / 最高块 / 换模型与算法版本清理 / 删照片清旧行 / 事务回滚
       - name: 运行截图分块存储模拟(批170)
         run: python3 scripts/sim_photo_tiles_test.py
+
+      # 批172(精确∩语义形态里 SigLIP 词的卡线):数字全是 3 (31) 取证日志里的真实值 + 用户裁决——
+      # 身份证 杨如 前 20 张不丢、鱼 花 归零、人 火车 排最前的两张去掉
+      - name: 编译并运行 SigLIP 词卡线断言(批172)
+        run: |
+          swiftc -O MediaSeek/Core/SiglipWordGate.swift \
+            scripts/siglip_word_gate_test.swift -o /tmp/wordgate
+          /tmp/wordgate

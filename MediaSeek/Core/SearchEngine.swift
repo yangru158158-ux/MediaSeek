@@ -99,6 +99,26 @@ final class SearchEngine {
         return rows
     }
 
+    /// 批172:某词在全库「相对分 z ≥ relativeZ」的命中数(= 模型认不认得清这个词),一次进程里每个词
+    /// 只数一次(全库相对分扫描约 0.3 秒;库在增长,数字会略变,按词缓存够用)。键含空间与地板
+    private let trustedCountLock = NSLock()
+    private var trustedCountCache: [String: Int] = [:]
+    private func siglipWordTrustedCount(_ word: String, query: [Float], floor: Float, space: String,
+                                       store: VectorStore, refVecs: [Float]) -> Int {
+        let key = "\(space)|\(floor)|\(word)"
+        trustedCountLock.lock()
+        let cached = trustedCountCache[key]
+        trustedCountLock.unlock()
+        if let cached { return cached }
+        let n = (try? store.searchRelative(
+            space: space, kinds: [.photo], query: query, refs: refVecs,
+            limit: 20000, minAbs: floor, minZ: Self.relativeZ))?.count ?? 0
+        trustedCountLock.lock()
+        trustedCountCache[key] = n
+        trustedCountLock.unlock()
+        return n
+    }
+
     /// 预热参照词向量(66 次文本塔推理):设置页打开开关时、以及 App 启动时(批156 起默认开)
     /// 各调一次,免得每次冷启动后的第一次搜索现算。冷启动时模型可能还没加载完,
     /// 等它就绪再算,最多等 120 秒
@@ -987,6 +1007,19 @@ final class SearchEngine {
                     // among(a) 打分数学等价(∩a 的命中=a 内≥地板)且小集合
                     // 全量无截断。全 SigLIP 形态(a 空)保持批107 全库宽召回
                     var bKeys: Set<String>? = nil
+                    // 批172(用户:「人与火车最明显的错误就是排最前面的两张…可以修的掉吗?」):精确∩语义形态
+                    // 里 SigLIP 词不再只要 ≥ 地板——按「相对分 z」(这个词在该照片自己的 66 个参照分里
+                    // 有多突出,见 VectorStore.searchRelative)卡线。线随词变:先数该词在全库 z ≥ relativeZ
+                    // 的命中有多少张(N_z);N_z ≥ SiglipWordGate.trustedZCountLine = 模型认得清这个词
+                    // (3 (31) 装机:身份证 66、鱼 38),池内命中要 z ≥ hardLine(2.0);否则 = 说不清
+                    // (人 0、江 0——参照词里有 女人 / 男人 / 人群 / 河流 / 湖 这些近亲,z 天然压低),
+                    // 要 z ≥ softLine(1.0)。3 (31) 取证对出来的:身份证 杨如 对的前 20 张 z ≥ 2.2、
+                    // 错的 ≤ 1.5;鱼 花 28 张全 < 1(应为 0);人 火车 对的 ≥ 1.1、错的 ≤ 0.9(证件打印页 /
+                    // App 截图 / 没人的铁轨站台);桥 江 去 15 留 136(牌坊那张 z 2.0 留下)。
+                    // 阳光 这类气氛词 N_z 多半为 0 → 走 1.0 线(未量,装上要看阳光 沙滩)。
+                    // 尾线照旧不施加(批114);纯 SigLIP 形态与全精确形态不受影响
+                    var mixedGate: [(word: String, trusted: Int, line: Float, before: Int, after: Int,
+                                     z: [String: Float])] = []
                     for t in sigWords {
                         guard let qw = try? siglip.embedQuery(
                             Self.siglipQuery(t, nativeZh: nativeZh)) else { continue }
@@ -999,54 +1032,29 @@ final class SearchEngine {
                             limit: max(topK, (amongSet?.count ?? 0) * 8),
                             minScore: floor, among: amongSet))
                         if bKeys == nil { firstWordTop = wh.first?.score ?? 0 }
-                        let keys = Set(wh.map(\.refKey))
-                        bKeys = bKeys.map { $0.intersection(keys) } ?? keys
-                        if let i = wordDiag.firstIndex(where: { $0.hasPrefix("\(t)=") }) {
-                            wordDiag[i] += ":\(wh.count)"
-                        }
-                    }
-                    // 批171 仪器(用户:「截图中的搜索结果不是很理想?」→ 回「要」):精确∩语义形态里
-                    // SigLIP 词只有地板线(批114:硬证据筛完交集就是结果,不砍尾线)——大池子里放进
-                    // 全是弱命中(3 (30) 装机:身份证 杨如 池 648 → 163,鱼 花 池 43 → 27)。这里只记
-                    // 日志、不改结果:每个 SigLIP 词 ①全库「信得过」的命中数(≥ 二档线 / ≥ 一档线 /
-                    // 相对分 z ≥ relativeZ,= 搜单个词时的标准),②池内过地板命中的分数与 z 的分布,
-                    // ③结果按显示顺序逐张的各词分数 / z / 证据类型 / 牌面(前 40 张,见 hits 构造之后)。
-                    // 拿数据定「哪些词要卡、卡在哪」
-                    var mixedProbe: [(word: String, pool: Int, floor: Float,
-                                      score: [String: Float], z: [String: Float],
-                                      libFloor: Int, libTier2: Int, libTier1: Int, libZ: Int)] = []
-                    if let pool = aKeys, !sigWords.isEmpty, among == nil,
-                       let refVecs = try? relativeReferenceVectors(siglip) {
-                        for t in sigWords {
-                            guard let qw = try? siglip.embedQuery(
-                                Self.siglipQuery(t, nativeZh: nativeZh)) else { continue }
-                            let exempt = QueryUnderstanding.floorExemptWords.contains(t)
-                                || QueryUnderstanding.chineseCounterpart(for: t) != nil
-                            let floor: Float = exempt ? 0.04 : 0.08 * gate
-                            let wh = Self.dedupByRef(try store.search(
-                                space: siglip.space, kinds: [.photo], query: qw,
-                                limit: max(topK, pool.count * 8), minScore: floor, among: pool))
-                            let keys = wh.map { $0.refKey }
+                        var kept = wh
+                        var gateNote = ""
+                        if aKeys != nil, !wh.isEmpty, let refVecs = try? relativeReferenceVectors(siglip) {
+                            let refs = wh.map { $0.refKey }
                             var zby: [String: Float] = [:]
                             if let rows = try? store.searchRelative(
                                 space: siglip.space, kinds: [.photo], query: qw, refs: refVecs,
-                                limit: max(keys.count, 1), minAbs: -1,
-                                minZ: -Float.greatestFiniteMagnitude, only: keys) {
+                                limit: max(refs.count, 1), minAbs: -1,
+                                minZ: -Float.greatestFiniteMagnitude, only: refs) {
                                 for r in rows { zby[r.hit.refKey] = r.z }
                             }
-                            let lib = Self.dedupByRef(try store.search(
-                                space: siglip.space, kinds: [.photo], query: qw,
-                                limit: 20000, minScore: floor, among: nil))
-                            let libZ = (try? store.searchRelative(
-                                space: siglip.space, kinds: [.photo], query: qw, refs: refVecs,
-                                limit: 20000, minAbs: floor, minZ: Self.relativeZ))?.count ?? 0
-                            mixedProbe.append((word: t, pool: pool.count, floor: floor,
-                                               score: Dictionary(wh.map { ($0.refKey, $0.score) },
-                                                                 uniquingKeysWith: { a, b in max(a, b) }),
-                                               z: zby, libFloor: lib.count,
-                                               libTier2: lib.filter { $0.score >= 0.18 * gate }.count,
-                                               libTier1: lib.filter { $0.score >= 0.25 * gate }.count,
-                                               libZ: libZ))
+                            let trusted = Self.siglipWordTrustedCount(
+                                t, query: qw, floor: floor, space: siglip.space, store: store, refVecs: refVecs)
+                            let line = SiglipWordGate.line(trustedCount: trusted)
+                            kept = wh.filter { (zby[$0.refKey] ?? -99) >= line }
+                            gateNote = "(卡线 认得清=\(SiglipWordGate.isHard(trustedCount: trusted) ? "是" : "否") 全库z≥2.9=\(trusted) 线=\(line) 过地板\(wh.count)→\(kept.count))"
+                            mixedGate.append((word: t, trusted: trusted, line: line,
+                                              before: wh.count, after: kept.count, z: zby))
+                        }
+                        let keys = Set(kept.map(\.refKey))
+                        bKeys = bKeys.map { $0.intersection(keys) } ?? keys
+                        if let i = wordDiag.firstIndex(where: { $0.hasPrefix("\(t)=") }) {
+                            wordDiag[i] += ":\(wh.count)\(gateNote)"
                         }
                     }
                     // 结果=a∩b(一组空时=另一组);精确参与即定型,尾线只在
@@ -1209,47 +1217,27 @@ final class SearchEngine {
                                   space: "isect", title: nil, date: nil,
                                   score: sigMin[ref] ?? 0, color: nil)
                     }.sorted { $0.score > $1.score }
-                    // 批171 仪器:精确∩语义形态的取证日志——每个 SigLIP 词一行汇总(全库信得过的命中数、
-                    // 池内分数 / z 的分布),再按显示顺序逐张记(前 40 张):各精确词的证据类型、各 SigLIP 词
-                    // 的分数与 z、牌面。装机后请用户按序号说哪几张是对的,拿来定「哪些词要卡、卡在哪」
-                    if !mixedProbe.isEmpty {
-                        let tier2 = 0.18 * gate, tier1 = 0.25 * gate
-                        for p in mixedProbe {
-                            let refs = Array(p.score.keys)
-                            var b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0
-                            var z1 = 0, z2 = 0, z3 = 0, z4 = 0
-                            var trusted = 0
-                            for r in refs {
-                                let s = p.score[r] ?? 0
-                                let z = p.z[r] ?? -99
-                                if s >= tier1 { b1 += 1 } else if s >= tier2 { b2 += 1 }
-                                else if s >= tier2 * 0.85 { b3 += 1 } else if s >= 0.10 { b4 += 1 } else { b5 += 1 }
-                                if z >= Self.relativeZ { z1 += 1 } else if z >= 2.0 { z2 += 1 }
-                                else if z >= 1.0 { z3 += 1 } else { z4 += 1 }
-                                if s >= tier2 || z >= Self.relativeZ { trusted += 1 }
-                            }
-                            IndexingCoordinator.DiagLog.shared.event(String(
-                                format: "交集取证[%@] 词=%@ 池=%d 过地板=%d | 全库:过地板=%d ≥二档%.3f=%d ≥一档%.3f=%d z≥%.1f=%d | 池内分数:≥一档%d 二档%d %.3f~二档=%d 0.10~%.3f=%d <0.10=%d | 池内z:≥%.1f=%d 2~%.1f=%d 1~2=%d <1=%d | 信得过(≥二档或z≥%.1f)=%d",
-                                query, p.word, p.pool, refs.count,
-                                p.libFloor, tier2, p.libTier2, tier1, p.libTier1, Self.relativeZ, p.libZ,
-                                b1, b2, tier2 * 0.85, b3, tier2 * 0.85, b4, b5,
-                                Self.relativeZ, z1, Self.relativeZ, z2, z3, z4,
-                                Self.relativeZ, trusted))
+                    // 批171/172 仪器:精确∩语义形态——每个 SigLIP 词一行卡线汇总(认不认得清、全库 z ≥ 2.9 的
+                    // 张数、线、过地板 → 过线),再按显示顺序逐张记前 12 张(各精确词的证据类型、各 SigLIP 词的
+                    // z、牌面)。装机核对「去掉的是不是不对的、留下的对不对」靠它
+                    if !mixedGate.isEmpty {
+                        for g in mixedGate {
+                            IndexingCoordinator.DiagLog.shared.event(
+                                "交集卡线[\(query)] 词=\(g.word) 认得清=\(SiglipWordGate.isHard(trustedCount: g.trusted) ? "是" : "否") 全库z≥2.9=\(g.trusted) 线=\(g.line) 过地板=\(g.before) 过线=\(g.after)")
                         }
                         if platesByRef == nil { platesByRef = Self.plateMap(store) }
-                        let probePlates = platesByRef ?? [:]
-                        for (rank, h) in hits.prefix(40).enumerated() {
+                        let gatePlates = platesByRef ?? [:]
+                        for (rank, h) in hits.prefix(12).enumerated() {
                             var parts: [String] = []
                             for (j, w) in hardWords.enumerated() {
                                 let ev = hardSets[j].contains(h.refKey) ? "硬" : (preciseSets[j].contains(h.refKey) ? "精" : "-")
                                 parts.append("\(w)=\(ev)")
                             }
-                            for p in mixedProbe {
-                                parts.append(String(format: "%@=%.3f/z%.1f", p.word, p.score[h.refKey] ?? -1, p.z[h.refKey] ?? -99))
+                            for g in mixedGate {
+                                parts.append(String(format: "%@=z%.1f", g.word, g.z[h.refKey] ?? -99))
                             }
-                            IndexingCoordinator.DiagLog.shared.event(String(
-                                format: "交集取证[%@] #%d %@ %@ 牌=%@", query, rank + 1, String(h.refKey.prefix(8)),
-                                parts.joined(separator: " "), String((probePlates[h.refKey] ?? "").prefix(60))))
+                            IndexingCoordinator.DiagLog.shared.event(
+                                "交集卡线[\(query)] #\(rank + 1) \(String(h.refKey.prefix(8))) \(parts.joined(separator: " ")) 牌=\((gatePlates[h.refKey] ?? "").prefix(60))")
                         }
                     }
                     embedPath = aKeys == nil ? "交集"
