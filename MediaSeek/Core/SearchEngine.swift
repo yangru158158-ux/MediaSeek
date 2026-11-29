@@ -1823,7 +1823,8 @@ final class SearchEngine {
                 // "Passport No." 同样浮顶,信号失效
                 var allRows: [(refKey: String, text: String, term: String)] = []
                 for term in variants {
-                    for r in ((try? store.searchOCR(query: term)) ?? []) {
+                    // 批177:App 自身的截图只有显式「文字:」前缀才找(其余通道默认不进)
+                    for r in ((try? store.searchOCR(query: term, includeAppSelf: spec.channel == .text)) ?? []) {
                         allRows.append((r.refKey, r.text, term))
                     }
                 }
@@ -1918,7 +1919,9 @@ final class SearchEngine {
                 // 第四十批:改用 scopeAllowedKinds 统一映射,消除并行维护的
                 // 内联 switch(其 .file 分支在批 39-70 间因顶部 file 守卫永不可达;
                 // 第七十一批守卫删除后 .file 分支可达,此处为路径史实记录)
-                let rows = ocrUnionHits(t, scope: scope, within: within, topK: topK, classifier: classifier)
+                // 批177:显式「文字:」前缀是唯一还找得到 App 自身截图的通道(用户明说要找字)
+                let rows = ocrUnionHits(t, scope: scope, within: within, topK: topK, classifier: classifier,
+                                        includeAppSelf: true)
                     .filter { Self.scopeAllowedKinds(scope).contains($0.kind) }
                 let connectorIsAnd = (spec.connector == .and)
                 perTerm.append(rows.enumerated().map { rank, ref in
@@ -2256,9 +2259,12 @@ final class SearchEngine {
     /// 此前只有主流程做别名扩展,前缀路径(文字:身份证 / and:身份证)漏掉
     /// 正面照(正面不印「身份证」,只有「公民身份号码」等字段)。OCR 命中的
     /// ref 按 files/videoFrame 表归类身份;结果内模式只在基数集合里查
+    /// 批177:includeAppSelf —— App 自身的截图默认不进文字通道(用户 2026-11-29 认同),
+    /// 只有显式「文字:」前缀的那条路传 true;其余调用点(裸搜 / 语义: / 地名)保持默认
     private func ocrUnionHits(_ t: String, scope: SearchScope,
                               within: Set<String>?, topK: Int,
-                              classifier: OCRRefClassifier)
+                              classifier: OCRRefClassifier,
+                              includeAppSelf: Bool = false)
         -> [(kind: ItemKind, refKey: String, text: String)] {
         var out: [(kind: ItemKind, refKey: String, text: String)] = []
         var seen = Set<String>()
@@ -2282,13 +2288,13 @@ final class SearchEngine {
                 // 时后面的行看不到,其中可能正是结果集里的 → 结果内会漏。
                 // 改用 searchOCRText(query:among:):与全表扫描同序,命中不超过
                 // 4000 行时两种做法的结果完全一致,差的只是超限那一截
-                rows = ((try? store.searchOCRText(query: term, among: Array(among))) ?? [])
+                rows = ((try? store.searchOCRText(query: term, among: Array(among), includeAppSelf: includeAppSelf)) ?? [])
                     .map { ($0.refKey, $0.text) }
             } else {
                 // 批131修(验收 low):去掉 per-variant prefix(topK) 截断——
                 // 与主管线批129 全量收集同构,全局排序后由调用方限量;
                 // per-variant 截断会在排序前丢掉全局最短行
-                rows = ((try? store.searchOCR(query: term)) ?? [])
+                rows = ((try? store.searchOCR(query: term, includeAppSelf: includeAppSelf)) ?? [])
                     .map { ($0.refKey, $0.text) }
             }
             let kinds = classifier.classify(rows.map(\.0))

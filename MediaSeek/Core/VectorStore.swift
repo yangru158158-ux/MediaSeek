@@ -1071,9 +1071,13 @@ final class VectorStore {
         return out
     } }
 
-    /// OCR 文字精确检索(子串匹配,支持中文/数字/编号)
-    func searchOCR(query: String) throws -> [(refKey: String, text: String)] { try serialized {
+    /// OCR 文字精确检索(子串匹配,支持中文/数字/编号)。
+    /// 批177(用户 2026-11-29:「app 自己的截图不从文字通道进来 认同」):App 自身的截图默认不进文字通道
+    /// ——3 (36) 装机「语义:猫咪 小狗」前四名(100%~95%)全是他之前截的结果页,图里有「猫咪 小狗」
+    /// 这几个字。只有显式「文字:」前缀(includeAppSelf = true)才找得到它们
+    func searchOCR(query: String, includeAppSelf: Bool = false) throws -> [(refKey: String, text: String)] { try serialized {
         guard let db, !query.isEmpty else { return [] }
+        let appSelf: Set<String> = includeAppSelf ? [] : appSelfRefsLocked()
         let escaped = query
             .replacingOccurrences(of: "%", with: "\\%")
             .replacingOccurrences(of: "_", with: "\\_")
@@ -1082,8 +1086,9 @@ final class VectorStore {
         sqlite3_bind_text(stmt, 1, "%\(escaped)%", -1, Self.transient)
         var out: [(String, String)] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            out.append((String(cString: sqlite3_column_text(stmt, 0)),
-                        String(cString: sqlite3_column_text(stmt, 1))))
+            let key = String(cString: sqlite3_column_text(stmt, 0))
+            if appSelf.contains(key) { continue }
+            out.append((key, String(cString: sqlite3_column_text(stmt, 1))))
         }
         return out.map { (refKey: $0.0, text: $0.1) }
     } }
@@ -1122,8 +1127,10 @@ final class VectorStore {
     /// 没有全局上限;按 rowid 排序返回,与全表扫描同序——命中不超过 4000 行
     /// 时,两种做法的结果与顺序完全一致(差的那部分只在超限时才露出来)。
     /// IN 列表分片绑定,避免变量数上限。
-    func searchOCRText(query: String, among: [String]) throws -> [(refKey: String, text: String)] { try serialized {
+    /// 批177:与 searchOCR 同规——App 自身的截图默认不进,includeAppSelf 才进
+    func searchOCRText(query: String, among: [String], includeAppSelf: Bool = false) throws -> [(refKey: String, text: String)] { try serialized {
         guard let db, !query.isEmpty, !among.isEmpty else { return [] }
+        let appSelf: Set<String> = includeAppSelf ? [] : appSelfRefsLocked()
         let escaped = query
             .replacingOccurrences(of: "%", with: "\\%")
             .replacingOccurrences(of: "_", with: "\\_")
@@ -1142,6 +1149,7 @@ final class VectorStore {
                 guard let k = sqlite3_column_text(stmt, 0), let t = sqlite3_column_text(stmt, 1) else { continue }
                 let key = String(cString: k)
                 // 同一 ref 在集合里出现多次(跨分片)只收一次
+                if appSelf.contains(key) { continue }
                 if seen.insert(key).inserted {
                     rows.append((key, String(cString: t), sqlite3_column_int64(stmt, 2)))
                 }

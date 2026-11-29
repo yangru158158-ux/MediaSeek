@@ -408,7 +408,11 @@
    `scripts/app_self_text_test.swift`(13 项)、`scripts/sim_app_self_test.py`(23 项,SQL 与判定同构);
    本机可用桩模块对 `VectorStore.swift` 做类型检查(AppData scratch `stub_sqlite\run.cmd`)。
    批176:没有「智搜」标题的页(人物归组 / 资料库 / 设置——3 (35) 装机裸搜「人 火车」第一名就是人物归组页的截图)
-   靠底部页签栏「搜索」「资料库」「设置」三个词都在来认,SQL 预筛两支(智 / 资料库);断言 20 项、模拟 24 项。
+   靠底部页签栏「搜索」「资料库」「设置」三个词都在来认,SQL 预筛两支(智 / 资料库);断言 20 项。
+   批177(用户认同「app 自己的截图不从文字通道进来」):`VectorStore.searchOCR` / `searchOCRText` 加 `includeAppSelf`
+   (默认 false = 不含 App 自身),只有显式「文字:」前缀的两条路传 true(searchScoped 的 .text 分支、runMainSearch
+   逐词 OCR 分支按 `spec.channel == .text`);语义:多词的文字交集、裸搜、地名那几处走默认。模拟 26 项。
+   **新增读 OCR 文字的通道时别忘这两道默认值**:要找得到 App 自身的截图,得像「文字:」那样显式传 true。
    装机判据:diag 多一行「App自身截图[词组] 全库=N 张(画面结果里已排除) ref(文字开头)…」;
    「语义:汽车 海滩」= 1 张(「桥 美女」结果页那张 F931F33E 被认出,OCR 开头带「智搜」)。
 16. **裸搜多词的整句不再过专名闸(批174)**——`searchScoped` 把画面词拼成一句后送进

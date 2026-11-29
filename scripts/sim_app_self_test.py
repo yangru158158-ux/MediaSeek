@@ -6,7 +6,7 @@
 # 逐条抄过来,用与 VectorStore.open() 相同的建表语句在内存库里跑,断言存储层的行为:
 #   认得出结果页截图(名字被拆成两行也算)/ 只是字相近的不算 / 语音转写里提到不算 /
 #   录屏的视频帧算 / 导入的文件不算 / 截图分块行一并跳过 / 结果内限定照旧 /
-#   标签牌跳过 / 文字通道照旧找得到 / 存 OCR 后立刻生效 / 漏掉的写入路径靠 5 秒有效期兜底 /
+#   标签牌跳过 / 文字通道默认不进 App 自身(批177,显式「文字:」前缀才进) / 存 OCR 后立刻生效 / 漏掉的写入路径靠 5 秒有效期兜底 /
 #   删图后集合跟着变 / 精选线不再被结果页截图抬高(3 (32) 装机「人 火车」掉 5 张的机制)/ 查询计划。
 #
 # 用法:python scripts/sim_app_self_test.py   (Windows 本机与 ubuntu CI 都跑,只依赖标准库)
@@ -54,6 +54,7 @@ FROM items WHERE space = ? AND kind IN (%s)%s
 SQL_PHOTO_LABELS = "SELECT ref_key, title FROM items WHERE kind = 'photoLabel' AND title IS NOT NULL"
 SQL_FRAME_LABELS = "SELECT ref_key, title FROM items WHERE kind = 'videoFrameLabel' AND title IS NOT NULL"
 SQL_OCR_TEXT = "SELECT ref_key, text, rowid FROM ocr_text WHERE text LIKE ? ESCAPE '\\' AND ref_key IN (%s)"
+SQL_OCR = "SELECT ref_key, text FROM ocr_text WHERE text LIKE ? ESCAPE '\\' LIMIT 4000"
 SQL_SAVE_OCR = "INSERT OR REPLACE INTO ocr_text(ref_key, text) VALUES(?,?)"
 SQL_REMOVE_REFS = "DELETE FROM items WHERE kind IN (%s) AND ref_key = ?"
 SQL_REMOVE_OCR = "DELETE FROM ocr_text WHERE ref_key = ?"
@@ -213,14 +214,28 @@ class Store:
         return [(ref, title) for ref, title in self.db.execute(SQL_FRAME_LABELS).fetchall()
                 if ref not in app_self]
 
-    def search_ocr_text(self, query, among):
-        """文字通道(没改):同 VectorStore.searchOCRText,按 rowid 排、只收一次"""
+    def _app_self_unless(self, include_app_self):
+        """批177:App 自身的图默认不进文字通道,includeAppSelf 才进"""
+        return set() if include_app_self else self.app_self_refs_locked()
+
+    def search_ocr(self, query, include_app_self=False):
+        """同 VectorStore.searchOCR(全局,LIMIT 4000,按扫描顺序);批177:默认不含 App 自身的图"""
         escaped = query.replace("%", "\\%").replace("_", "\\_")
+        app_self = self._app_self_unless(include_app_self)
+        return [ref for ref, text in self.db.execute(SQL_OCR, ["%" + escaped + "%"]).fetchall()
+                if ref not in app_self]
+
+    def search_ocr_text(self, query, among, include_app_self=False):
+        """同 VectorStore.searchOCRText,按 rowid 排、只收一次;批177:同 search_ocr"""
+        escaped = query.replace("%", "\\%").replace("_", "\\_")
+        app_self = self._app_self_unless(include_app_self)
         rows, seen = [], set()
         for start in range(0, len(among), 400):
             part = among[start:start + 400]
             marks = ",".join("?" * len(part))
             for ref, text, row in self.db.execute(SQL_OCR_TEXT % marks, ["%" + escaped + "%"] + part).fetchall():
+                if ref in app_self:
+                    continue
                 if ref not in seen:
                     seen.add(ref)
                     rows.append((row, ref))
@@ -299,12 +314,19 @@ expect("A" not in labels and "A2" not in labels and "B" not in labels and labels
 flabels = dict(s.all_video_frame_labels())
 expect("W" not in flabels and flabels["V"] == "people, adult", "视频帧牌:录屏的牌跳过(实际:%s)" % sorted(flabels))
 
-# 5. 文字通道没动:搜图里的字还找得到结果页截图
-expect(s.search_ocr_text("人 火车", all_refs) == ["A", "A2"], "文字通道照旧找得到结果页截图(实际:%s)"
-       % s.search_ocr_text("人 火车", all_refs))
-expect(s.search_ocr_text("智搜", all_refs) == ["A", "A2", "V", "W", "F"],
-       "搜「智搜」走文字通道也找得到:录屏 W、连语音转写里提到名字的 V、导入文件都在;B 的名字被拆成两行,LIKE 匹配不到(实际:%s)"
+# 5. 文字通道(批177,用户认同「App 自己的截图不从文字通道进来」):默认不含 App 自身的图;
+#    显式「文字:」前缀(includeAppSelf=True)才找得到;语音转写里提到名字的 V、导入文件 F 不受影响
+expect(s.search_ocr_text("人 火车", all_refs) == [] and s.search_ocr("人 火车") == [],
+       "文字通道默认不出结果页截图(实际:%s / %s)"
+       % (s.search_ocr_text("人 火车", all_refs), s.search_ocr("人 火车")))
+expect(s.search_ocr_text("人 火车", all_refs, include_app_self=True) == ["A", "A2"]
+       and s.search_ocr("人 火车", include_app_self=True) == ["A", "A2"],
+       "「文字:」前缀(明说要找字)还找得到结果页截图")
+expect(s.search_ocr_text("智搜", all_refs) == ["V", "F"],
+       "搜「智搜」:默认只剩语音里提到的 V 和导入文件 F;B 的名字被拆成两行,LIKE 匹配不到(实际:%s)"
        % s.search_ocr_text("智搜", all_refs))
+expect(s.search_ocr_text("智搜", all_refs, include_app_self=True) == ["A", "A2", "V", "W", "F"],
+       "搜「智搜」带 include:全都在(实际:%s)" % s.search_ocr_text("智搜", all_refs, include_app_self=True))
 
 # 6. 3 (32) 装机「人 火车」掉 5 张的机制:精选线 = 全库最高分 × 0.85。结果页截图在库里时线被抬到
 #    0.85,真照片(0.40~0.60)全掉出精选;排除后最高分是真照片的 0.60,线 0.51,0.60 / 0.59 / 0.58 三张进
@@ -335,7 +357,9 @@ expect(s.app_self_refs() == {"A", "A2", "B", "W", "T", "D", "C"}, "过了 5 秒�
 _ = s.app_self_refs()
 s.remove_refs(["photo", "photoTile"], keep=set(all_refs) - {"A"})
 expect("A" not in s.app_self_refs(), "删掉的结果页截图不在集合里了")
-expect(s.search_ocr_text("人 火车", all_refs) == ["A2", "D"], "删图后文字通道也只剩还在的")
+expect(s.search_ocr_text("人 火车", all_refs) == []
+       and s.search_ocr_text("人 火车", all_refs, include_app_self=True) == ["A2", "D"],
+       "删图后文字通道:默认空(剩的 A2 / D 都是 App 自身),带 include 才是这两张")
 
 # 10. 空库 / 没有文字行:集合为空,检索照常
 t = Store()
