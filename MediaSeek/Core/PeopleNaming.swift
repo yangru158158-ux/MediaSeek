@@ -136,6 +136,45 @@ enum PeopleNaming {
         (anchors[name] ?? []).contains { overlap(of: photoSet, in: $0) * 2 >= $0.count }
     }
 
+    struct AnchorNaming {
+        /// 最终的名字
+        var names: [Int: String]
+        /// 按锚认定的(簇,名字),按照簇号升序(票选本来就一致的也在里面)
+        var applied: [(cluster: Int, name: String)]
+        /// 一个簇同时盖住两个以上名字的锚:不裁决、照票选(名字升序)
+        var conflicts: [(cluster: Int, names: [String])]
+    }
+
+    /// 用户亲自命名过的簇不看票数(批192;用户 2026-11-30 夜:「命名程玉婷,我搞了 n 次…就没有合并」)。
+    /// 票选(`PeopleView.deriveNames`)的口径是「该簇照片里 ≥3 票且过半」,分母是这个簇**全部**照片;
+    /// 而命名只给这一组里显示出来的照片打标签——和别的人物合影的照片归在别人的「与其他人」或
+    /// 「未命名人物的合影」里,既不在这一组里、也没被打上标签。这种簇票数永远过不了半,名字推不出来,
+    /// 锚也就轮不到出场(`resolveNames` 只在已经推出这个名字的簇之间裁决主人):3 (50) 上用户两次给
+    /// 「未命名#14」命名「程玉婷」,日志写「两组是同一个人,马上增量归组」,那一轮的同名并组里却没有第 14 簇。
+    /// 这里把锚提前:簇盖住某个名字的锚一半以上(与 `owns` 同一定义)= 用户亲自给这个簇起过这个名字,
+    /// 直接算这个名字的认领者(票选是别的名字时也以锚为准——照片上的名字标签多半是归组后自动补的)。
+    /// 一个簇同时盖住两个不同名字的锚时不裁决(照票选),记在 `conflicts` 里给 diag 用。
+    static func withAnchoredNames(_ names: [Int: String], photoSets: [Int: Set<String>],
+                                  anchors: [String: [[String]]]) -> AnchorNaming {
+        var out = names
+        var applied: [(cluster: Int, name: String)] = []
+        var conflicts: [(cluster: Int, names: [String])] = []
+        for ci in photoSets.keys.sorted() {
+            guard let photos = photoSets[ci], !photos.isEmpty else { continue }
+            var owned = Set<String>()
+            for (name, list) in anchors where !name.isEmpty && !list.isEmpty {
+                if owns(photos, name: name, anchors: anchors) { owned.insert(name) }
+            }
+            if owned.count == 1, let n = owned.first {
+                out[ci] = n
+                applied.append((ci, n))
+            } else if owned.count > 1 {
+                conflicts.append((ci, owned.sorted()))
+            }
+        }
+        return AnchorNaming(names: out, applied: applied, conflicts: conflicts)
+    }
+
     struct Resolution {
         /// 最终的名字
         var kept: [Int: String]

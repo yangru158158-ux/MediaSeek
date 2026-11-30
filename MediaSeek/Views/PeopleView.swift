@@ -80,6 +80,8 @@ final class PeopleModel: ObservableObject {
     /// 这一跑结束立刻补跑一次——以前直接丢掉,界面停在旧结果上(用户 2026-11-30
     /// 「在一组里剔除不相关相片也失败」)
     var rerunRequested = false
+    /// 批192:快照里还有同名却没并到的簇时,水化后自动做一次增量归组——每次启动只做一次
+    var autoMergedThisLaunch = false
 }
 
 struct PeopleView: View {
@@ -876,10 +878,11 @@ struct PeoplePanel: View {
         m.nameScope = nameScope
         // 批184~186:同名的几个簇——用户亲自命名过的(锚)保留并合并,没锚的只留照片多的;
         // 与归组完成路径同一判据、同一个分母,没并进去的同名碎片重开面板后不再顶着同一个名字显示
+        let anchors = PeopleNaming.loadAnchors()
         let naming = PeopleNaming.resolveNames(
-            names: Self.deriveNames(personRefs: nameScope, tags: app.store.userTagsForRefs(allRefs)),
+            names: Self.decideNames(personRefs: nameScope, tags: app.store.userTagsForRefs(allRefs), anchors: anchors).names,
             photoSets: nameScope.mapValues { Set($0) },
-            anchors: PeopleNaming.loadAnchors())
+            anchors: anchors)
         m.personNames = naming.kept
         m.assets = fetched
         m.totalPersons = snap.totalPersons
@@ -892,6 +895,16 @@ struct PeoplePanel: View {
         m.reasons = hydrated
         m.details = snap.details ?? [:]
         UserDefaults.standard.removeObject(forKey: "peopleScanRunning")
+        // 批192(用户 2026-11-30 夜:「命名程玉婷…搞了 n 次…就没有合并」):快照里还有同名却没并到一起的簇
+        //(旧版本命名后没并成)→ 马上做一次增量归组把它并完;每次启动只做一次,免得并不成时反复触发
+        let unmerged = naming.keepers.filter { $0.value.count > 1 }.sorted { $0.key < $1.key }
+        if !unmerged.isEmpty, !m.autoMergedThisLaunch {
+            m.autoMergedThisLaunch = true
+            let shown = unmerged.map { "「\($0.key)」簇 \($0.value.sorted().map(String.init).joined(separator: "/"))" }
+                .joined(separator: " ")
+            IndexingCoordinator.DiagLog.shared.event("人物归组: 快照里还有同名的簇没并到一起(\(shown))→ 马上增量归组")
+            start()
+        }
     }
 
     /// 人名推导:该人照片里 ≥3 票且过半的标签众数(148 教训,无门槛会污染)。
@@ -908,6 +921,18 @@ struct PeoplePanel: View {
             }
         }
         return names
+    }
+
+    /// 票选 + 用户亲自命名的锚(批192):归组开始的同名并组、归组完成、快照水化三条路径共用,
+    /// 保证三处名字一致。`byAnchor` = 票选没推出、靠锚才认定的(给 diag 用)。
+    /// 用户 2026-11-30 夜:「命名程玉婷,我搞了 n 次…就没有合并」——票数过不了半的簇(照片多是和别人的合影),
+    /// 用户亲自命名过也要算这个名字,之后的同名裁决才会把它整簇并进去(见 PeopleNaming.withAnchoredNames)
+    private static func decideNames(personRefs: [Int: [String]], tags: [String: [String]],
+                                    anchors: [String: [[String]]])
+        -> (names: [Int: String], byAnchor: [(cluster: Int, name: String)]) {
+        let voted = deriveNames(personRefs: personRefs, tags: tags)
+        let fixed = PeopleNaming.withAnchoredNames(voted, photoSets: personRefs.mapValues { Set($0) }, anchors: anchors)
+        return (fixed.names, fixed.applied.filter { voted[$0.cluster] != $0.name })
     }
 
     /// 扫描期间收到的重算请求在这一跑结束时补跑;面板关着时错过结束时机,下次打开再补
@@ -1050,7 +1075,13 @@ struct PeoplePanel: View {
                     }
                     let earlyTags = store.userTagsForRefs(
                         Array(Set(earlyRefs.values.flatMap { $0 })))
-                    let earlyNames = Self.deriveNames(personRefs: earlyRefs, tags: earlyTags)
+                    // 批192:票选 + 用户亲自命名的锚——票数过不了半的簇(照片多是和别人的合影),用户命名过也算
+                    let earlyNaming = Self.decideNames(personRefs: earlyRefs, tags: earlyTags, anchors: nameAnchors)
+                    let earlyNames = earlyNaming.names
+                    for a in earlyNaming.byAnchor {
+                        IndexingCoordinator.DiagLog.shared.event(
+                            "命名[\(a.name)] 簇 \(a.cluster): 票选没推出这个名字,按用户亲自命名的锚认定")
+                    }
                     // 批185 / 186:同名的几个簇——用户亲自命名过的(锚的主人,以及保留下来的旧认领者)整簇并进代表;
                     // 没有锚的碎片逐脸核验,不像的留在自己的簇(见 verifiedSameNameMerge)
                     let earlyFix = PeopleNaming.resolveNames(
@@ -1190,8 +1221,9 @@ struct PeoplePanel: View {
                 // 批186:同名裁决(PeopleNaming.resolveNames)——用户亲自命名过的簇(锚)保留并整簇合并
                 //(合并在上面的同名并组里做),没有锚的只留照片多的;与快照水化同一判据、同一个分母
                 let naming = PeopleNaming.resolveNames(
-                    names: Self.deriveNames(personRefs: nameScope,
-                                             tags: store.userTagsForRefs(Array(Set(nameScope.values.flatMap { $0 })))),
+                    names: Self.decideNames(personRefs: nameScope,
+                                            tags: store.userTagsForRefs(Array(Set(nameScope.values.flatMap { $0 }))),
+                                            anchors: nameAnchors).names,
                     photoSets: nameScope.mapValues { Set($0) }, anchors: nameAnchors)
                 let names = naming.kept
                 let named = Set(names.keys)
