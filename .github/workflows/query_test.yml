@@ -29,8 +29,8 @@ on:
       - "MediaSeek/Core/PeopleNaming.swift"
       - "MediaSeek/Core/PeopleRouting.swift"
       - "scripts/people_routing_test.swift"
-      - "MediaSeek/Core/PeopleResultOps.swift"
-      - "scripts/people_result_ops_test.swift"
+      - "MediaSeek/Core/PeopleIncremental.swift"
+      - "scripts/people_incremental_test.swift"
       - "scripts/face_gate_policy_test.swift"
       - "scripts/sim_face_backfill_test.py"
       - "scripts/people_diagnostics_test.swift"
@@ -61,8 +61,8 @@ on:
       - "MediaSeek/Core/PeopleNaming.swift"
       - "MediaSeek/Core/PeopleRouting.swift"
       - "scripts/people_routing_test.swift"
-      - "MediaSeek/Core/PeopleResultOps.swift"
-      - "scripts/people_result_ops_test.swift"
+      - "MediaSeek/Core/PeopleIncremental.swift"
+      - "scripts/people_incremental_test.swift"
       - "scripts/face_gate_policy_test.swift"
       - "scripts/sim_face_backfill_test.py"
       - "scripts/people_diagnostics_test.swift"
@@ -186,10 +186,10 @@ jobs:
             scripts/people_routing_test.swift -o /tmp/peoplerouting
           /tmp/peoplerouting
 
-      # 批187(用户 2026-11-30:「第二次移除,又一次重新归组,自动的,我没有点」「重新全部运行了一次」):
-      # 移出照片、两组起同一个名字 → 直接在当前结果上改并保存快照,不重新归组
-      - name: 编译并运行归组结果即时编辑断言(批187)
+      # 批188(用户 2026-11-30:「要你设计马上生效,马上做到增量扫描,做完增量再退出」):移出照片 / 两组起同一个名字
+      # 之后马上做一次增量归组——重聚类后按簇的稳定性决定补认缓存哪些复用、哪些重算。断言用取证里的真实张数
+      - name: 编译并运行增量归组断言(批188)
         run: |
-          swiftc -O MediaSeek/Core/PeopleResultOps.swift \
-            scripts/people_result_ops_test.swift -o /tmp/peopleresultops
-          /tmp/peopleresultops
+          swiftc -O MediaSeek/Core/PeopleIncremental.swift \
+            scripts/people_incremental_test.swift -o /tmp/peopleincremental
+          /tmp/peopleincremental

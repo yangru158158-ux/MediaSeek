@@ -1536,8 +1536,10 @@ final class VectorStore {
 
     /// 归组结果有效性指纹:人脸数据/排除集合/模型任一变化,旧快照与旧补认
     /// 缓存即作废(聚类和质心全变了)。用户三轮实测的教训:App 退后台被系统
-    /// 结束进程,内存里的归组状态全丢——结果必须落库才拿得回来
-    func peopleFingerprint(extra: String) -> String { try serialized {
+    /// 结束进程,内存里的归组状态全丢——结果必须落库才拿得回来。
+    /// 批188:`includeBlocks = false` 给合影补认缓存用——缓存按「人脸数据 + 模型 + 算法」存,
+    /// 排除的照片由 PeopleIncremental 按簇的稳定性决定哪些照片重算,不再因为排除数变了整份作废
+    func peopleFingerprint(extra: String, includeBlocks: Bool = true) -> String { try serialized {
         var fp = extra
         if let db, let stmt = try? prepare("SELECT COUNT(*), IFNULL(MAX(rowid),0) FROM items WHERE kind = 'face'") {
             defer { sqlite3_finalize(stmt) }
@@ -1545,7 +1547,7 @@ final class VectorStore {
                 fp += "-f\(sqlite3_column_int(stmt, 0)).\(sqlite3_column_int64(stmt, 1))"
             }
         }
-        if let db, let stmt = try? prepare("SELECT COUNT(*), IFNULL(MAX(rowid),0) FROM face_block") {
+        if includeBlocks, let db, let stmt = try? prepare("SELECT COUNT(*), IFNULL(MAX(rowid),0) FROM face_block") {
             defer { sqlite3_finalize(stmt) }
             if sqlite3_step(stmt) == SQLITE_ROW {
                 fp += "-b\(sqlite3_column_int(stmt, 0)).\(sqlite3_column_int64(stmt, 1))"
@@ -1595,6 +1597,19 @@ final class VectorStore {
             }
         }
         return out
+    } }
+
+    /// 把某一份旧版本的补认缓存改挂到新版本上(批188):批186 的缓存版本带着排除数与标签摘要
+    ///(`ver + "-t" + peopleTagsDigest()`),升级后那些行如果不改挂,第一次归组又得全量重跑几分钟。
+    /// 返回改挂的行数(0 = 没有可改挂的:那就老老实实全量)
+    func renameRecoverCache(from oldVer: String, to newVer: String) -> Int { try serialized {
+        guard let db, oldVer != newVer, let stmt = try? prepare("UPDATE recover_cache SET ver = ? WHERE ver = ?")
+        else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, newVer, -1, Self.transient)
+        sqlite3_bind_text(stmt, 2, oldVer, -1, Self.transient)
+        guard sqlite3_step(stmt) == SQLITE_DONE else { return 0 }
+        return Int(sqlite3_changes(db))
     } }
 
     /// 批量写入补认缓存(扫描中每攒 N 张落一次盘,进程被杀也只丢尾部)

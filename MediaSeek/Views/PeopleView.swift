@@ -261,8 +261,8 @@ struct PeoplePanel: View {
             Text("人物 \(m.totalPersons) 人 · \(m.groups.count) 组")
         } footer: {
             Text(m.unknownCount > 0
-                 ? "截图/低质量/大侧脸不入库;每张脸都与平均脸核验达标才归属,拿不准的 \(m.unknownCount) 张在「不确定人物」。角标=与平均脸的相似度。不足 \(foldThreshold) 张的组默认折叠。归组含合影第二人现场补认(2048px 复检,约多花几分钟);认不出的同行人照片归「与其他人」;合影里没名字的人也算「与其他人」,只有没名字的人的合影统一在「未命名人物的合影」。给几个组起同一个名字,它们立刻并成一组;移出照片也立刻生效。这两样都不触发重新归组,下次点「重新归组」时再重算。"
-                 : "截图/低质量/大侧脸不入库;每张脸都与平均脸核验达标才归属,拿不准的进「不确定人物」。角标=与平均脸的相似度。不足 \(foldThreshold) 张的组默认折叠。归组含合影第二人现场补认(2048px 复检,约多花几分钟);认不出的同行人照片归「与其他人」;合影里没名字的人也算「与其他人」,只有没名字的人的合影统一在「未命名人物的合影」。给几个组起同一个名字,它们立刻并成一组;移出照片也立刻生效。这两样都不触发重新归组,下次点「重新归组」时再重算。")
+                 ? "截图/低质量/大侧脸不入库;每张脸都与平均脸核验达标才归属,拿不准的 \(m.unknownCount) 张在「不确定人物」。角标=与平均脸的相似度。不足 \(foldThreshold) 张的组默认折叠。归组含合影第二人现场补认(2048px 复检,约多花几分钟);认不出的同行人照片归「与其他人」;合影里没名字的人也算「与其他人」,只有没名字的人的合影统一在「未命名人物的合影」。给几个组起同一个名字,它们马上并成一组;移出照片也马上生效(都只做增量归组,几秒钟)。"
+                 : "截图/低质量/大侧脸不入库;每张脸都与平均脸核验达标才归属,拿不准的进「不确定人物」。角标=与平均脸的相似度。不足 \(foldThreshold) 张的组默认折叠。归组含合影第二人现场补认(2048px 复检,约多花几分钟);认不出的同行人照片归「与其他人」;合影里没名字的人也算「与其他人」,只有没名字的人的合影统一在「未命名人物的合影」。给几个组起同一个名字,它们马上并成一组;移出照片也马上生效(都只做增量归组,几秒钟)。")
         }
     }
 
@@ -305,6 +305,7 @@ struct PeoplePanel: View {
                               title: groupTitle(g), withOthers: g.withOthers,
                               reasons: m.reasons,
                               details: m.details,
+                              people: m,
                               onExclude: { refs in excludeNow(refs) },
                               onMerge: { from, into in mergeNow(from, into: into) })
         } label: {
@@ -360,71 +361,26 @@ struct PeoplePanel: View {
         }
     }
 
-    // MARK: - 当前结果的即时编辑(批187)
+    // MARK: - 移出照片 / 两组同名 → 马上增量归组(批187 / 188)
 
-    /// 归组结果的指纹(人脸数据 / 排除集合 / 模型 + 算法盐):存快照用,与 start() / hydrateIfNeeded 同一串
-    private var peopleVersion: String {
-        app.store.peopleFingerprint(
-            extra: "a26-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))")
-    }
-
-    private static func opsGroups(_ gs: [ComboGroup]) -> [PeopleResultOps.Group] {
-        gs.map { .init(members: $0.members, refs: $0.refs, scores: $0.scores, withOthers: $0.withOthers) }
-    }
-
-    private static func comboGroups(_ gs: [PeopleResultOps.Group]) -> [ComboGroup] {
-        gs.enumerated().map {
-            ComboGroup(id: $0.offset, members: $0.element.members, refs: $0.element.refs,
-                       scores: $0.element.scores, withOthers: $0.element.withOthers)
-        }
-    }
-
-    /// 把当前显示的结果存成快照。排除数变了指纹也跟着变,所以要按**当前**指纹存,重开面板才恢复得了
-    private func persistSnapshot() {
-        let snap = PeopleSnapshot(
-            groups: m.groups.map { .init(members: $0.members, refs: $0.refs, scores: $0.scores, withOthers: $0.withOthers) },
-            personRefs: m.personRefs, totalPersons: m.totalPersons, unknownCount: m.unknownCount,
-            savedAt: m.lastScanAt, reasons: m.reasons.mapValues { [$0.reason, $0.note] },
-            details: m.details, nameScope: m.nameScope)
-        if let data = try? JSONEncoder().encode(snap) {
-            app.store.savePeopleResults(json: String(decoding: data, as: UTF8.self), ver: peopleVersion)
-        }
-    }
-
-    /// 移出照片(批187):立即从当前结果的每个组里去掉并保存快照,不重新归组。
-    /// 用户 2026-11-30:「未命名#7 移除 5 张相片,还是失败」「第二次移除,又一次重新归组,自动的,我没有点」——
-    /// 以前是自动重新归组,排除数一变合影补认缓存作废,要跑几分钟,跑完之前照片还在组里。
-    /// 重新聚类留到下一次手动「重新归组」(排除表里的照片那时起就不参与了)
+    /// 移出照片:排除表已经记好(详情页核对过),马上做一次增量归组——重聚类只要一两秒,
+    /// 补认只重算与被改动的簇有关的那几十张照片,做完才回到这里。
+    /// 用户 2026-11-30:「第二次移除,又一次重新归组,自动的,我没有点」「要你设计马上生效,
+    /// 马上做到增量扫描,做完增量再退出」——批187 只在显示层把照片去掉、把重算推到「下次」,他不接受
     private func excludeNow(_ refs: [String]) {
-        let gone = Set(refs)
-        m.groups = Self.comboGroups(PeopleResultOps.removingRefs(gone, from: Self.opsGroups(m.groups)))
-        for ci in Array(m.personRefs.keys) { m.personRefs[ci]?.removeAll { gone.contains($0) } }
-        for ci in Array(m.nameScope.keys) { m.nameScope[ci]?.removeAll { gone.contains($0) } }
-        m.unknownCount = m.groups.first { $0.members.isEmpty && !$0.withOthers }?.refs.count ?? 0
         blockedCount = app.store.blockedFacePhotoCount()
-        persistSnapshot()
         let shown = refs.sorted().prefix(8).map { String($0.prefix(8)) }.joined(separator: " ")
         IndexingCoordinator.DiagLog.shared.event(
-            "人物归组: 移出 \(refs.count) 张照片(\(shown))→ 已从当前结果里去掉,没有重新归组;重新聚类留到下一次重新归组")
+            "人物归组: 移出 \(refs.count) 张照片(\(shown))→ 马上增量归组")
+        start()
     }
 
-    /// 两组起了同一个名字(批187):立即把两组并成一组并保存快照,不重新归组
+    /// 两组起了同一个名字:标签和锚都已记好,马上做一次增量归组(簇按锚整簇合并,补认只重算这两组的照片)
     private func mergeNow(_ from: Int, into target: Int) {
-        m.groups = Self.comboGroups(PeopleResultOps.mergingCluster(from, into: target, groups: Self.opsGroups(m.groups)))
-        if let src = m.personRefs[from] {
-            m.personRefs[target] = Array(Set((m.personRefs[target] ?? []) + src)).sorted()
-        }
-        m.personRefs.removeValue(forKey: from)
-        if let src = m.nameScope[from] {
-            m.nameScope[target] = Array(Set((m.nameScope[target] ?? []) + src)).sorted()
-        }
-        m.nameScope.removeValue(forKey: from)
-        m.personNames[target] = m.personNames[from] ?? m.personNames[target]
-        m.personNames.removeValue(forKey: from)
-        persistSnapshot()
         let name = m.personNames[target] ?? ""
         IndexingCoordinator.DiagLog.shared.event(
-            "人物归组: 「\(name)」两组立即合并(簇 \(from) → \(target)),没有重新归组;重新聚类留到下一次重新归组")
+            "人物归组: 「\(name)」两组是同一个人(簇 \(from) → \(target))→ 马上增量归组")
+        start()
     }
 
     /// 合影第二人现场补认(见 start() 调用处注释)。对每张 keyed 照片:主角级脸
@@ -976,10 +932,19 @@ struct PeoplePanel: View {
         // a20→a21=第四十九批掩码修复激活 SigLIP 兜底层,见上)
         let ver = store.peopleFingerprint(
             extra: "a26-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))")
-        // 批186:合影补认缓存的版本再带上用户标签的摘要——命名会让两个簇合并、后面所有簇的编号挪位,
-        // 缓存里存的却是簇号;标签变了还复用,照片就会配给错的人(命名后立刻重新归组正好踩在这上面)。
-        // 快照仍按数据版本 ver 存取:重命名不改人脸数据,重开面板照常恢复、名字按当前标签重推
-        let cacheVer = ver + "-t" + store.peopleTagsDigest()
+        // 批188(用户 2026-11-30:「要你设计马上生效,马上做到增量扫描,做完增量再退出」):合影补认缓存改按
+        //「人脸数据 + 模型 + 算法」存(不带排除数、不带标签);哪些照片要重算,由 PeopleIncremental 按簇的稳定性决定
+        //(见下面取缓存的地方)。批186 的缓存版本带着排除数与标签摘要,升级后把那些行改挂到新版本上,
+        // 第一次归组就不必全量重跑;快照仍按 ver(带排除数)存取
+        let cacheVer = store.peopleFingerprint(
+            extra: "a26-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))", includeBlocks: false)
+        let migrated = store.renameRecoverCache(
+            from: ver + "-t" + store.peopleTagsDigest(), to: cacheVer)
+        if migrated > 0 {
+            IndexingCoordinator.DiagLog.shared.event("人物归组: 补认缓存 \(migrated) 行改挂到新版本(批186 的旧版本)")
+        }
+        // 上一轮每个簇的照片:增量的基准(扫描结束才会被覆盖)
+        let prevNameScope = m.nameScope.mapValues { Set($0) }
         // 「扫描中」记账 + 屏幕常亮:退后台被系统结束进程后,重开面板能明确
         // 告知「上次未完成」;常亮防前台锁屏挂起
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "peopleScanRunning")
@@ -1167,8 +1132,22 @@ struct PeoplePanel: View {
                 var recovered: [String: (recovered: Set<Int>, unexplained: Int, reason: Int, note: Int, detail: String)] = [:]
                 var fetchFails = 0
                 if let faceModel {
-                    // 先取补认进度缓存:被系统杀掉后重跑,已处理的照片秒过
-                    let cached = store.loadRecoverCache(ver: cacheVer)
+                    // 取上一轮的补认缓存(按「人脸数据 + 模型 + 算法」版本)。
+                    // 批188 增量:重聚类之后,稳定的簇(照片重合 ≥ 95%)的照片复用上一轮的补认结果——簇号按照片
+                    // 重合换算;沾到不稳定簇的照片(移出过照片的小簇、刚并到一起的两组、被拆开的、全新的)
+                    // 才重新补认。这样移出几张照片、给两组起同一个名字,都只重算相关的几十张,几秒钟完事
+                    let allCached = store.loadRecoverCache(ver: cacheVer)
+                    let plan = PeopleIncremental.plan(old: prevNameScope, new: clusterRefSets)
+                    let split = PeopleIncremental.reusable(
+                        cached: allCached.mapValues { $0.matched }, storedOf: refClusters, plan: plan)
+                    var cached: [String: (matched: Set<Int>, unexplained: Int, reason: Int, note: Int, detail: String)] = [:]
+                    for (ref, ids) in split.reuse {
+                        if let c = allCached[ref] {
+                            cached[ref] = (ids, c.unexplained, c.reason, c.note, c.detail)
+                        }
+                    }
+                    IndexingCoordinator.DiagLog.shared.event(
+                        "增量归组: 上一轮 \(prevNameScope.count) 个簇、这一轮 \(clusterRefSets.count) 个,其中稳定 \(plan.stable.count) 个 | 补认:复用 \(cached.count) 张、重算 \(split.recompute.count) 张 + 之前没算过的照片")
                     (recovered, fetchFails) = await Self.recoverCompanions(
                         refs: Array(baseKeys.keys), baseKeys: baseKeys,
                         centroids: centroids, dim: data.dim,
@@ -1475,12 +1454,20 @@ struct ClusterDetailView: View {
     var reasons: [String: (reason: Int, note: Int)] = [:]
     /// 逐脸匹配明细(长按照片弹诊断);空=旧快照/缓存无数据
     var details: [String: String] = [:]
-    /// 移出照片后的回调(批187:父级立即从当前结果里去掉这些照片并保存快照,不重新归组——
-    /// 以前是自动重新归组,排除数一变合影补认缓存作废,要跑几分钟,跑完之前照片还在组里)
+    /// 共享的归组模型(批188:看 scanning / progress——移出照片、两组同名之后留在这一页等增量归组做完)
+    @ObservedObject var people: PeopleModel
+    /// 移出照片后的回调(批187 / 188:父级马上做一次增量归组)
     var onExclude: (([String]) -> Void)?
-    /// 两组起了同一个名字后的回调(批187:父级立即把两组并成一组并保存快照,不重新归组)
+    /// 两组起了同一个名字后的回调(批187 / 188:父级马上做一次增量归组)
     var onMerge: ((Int, Int) -> Void)?
     @Environment(\.dismiss) private var dismiss
+    /// 批188(用户:「马上做到增量扫描,做完增量再退出」):移出 / 合并之后留在这页等增量归组,做完再退回上一层
+    @State private var waitingRegroup = false
+
+    private var regroupText: String {
+        if let p = people.progress, p.total > 0 { return "正在增量归组… \(p.done)/\(p.total)" }
+        return "正在增量归组…"
+    }
 
     @EnvironmentObject var app: AppModel
     @State private var assets: [String: PHAsset] = [:]
@@ -1562,7 +1549,7 @@ struct ClusterDetailView: View {
                     }
                     .disabled(selected.isEmpty || excluding)
                     Spacer()
-                    Text("移出的脸不再参与聚类(立即生效,不用重新归组),可在上层恢复")
+                    Text("移出的脸不再参与聚类,马上增量归组,可在上层恢复")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 .padding(12)
@@ -1571,6 +1558,27 @@ struct ClusterDetailView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        // 批188(用户:「马上生效,马上做到增量扫描,做完增量再退出」):移出照片 / 两组同名之后留在这一页,
+        // 盖一层进度等增量归组做完,做完再退回上一层
+        .overlay {
+            if waitingRegroup {
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text(regroupText).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .padding(20)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
+            }
+        }
+        .onChange(of: people.scanning) { _, scanning in
+            if !scanning, waitingRegroup {
+                waitingRegroup = false
+                dismiss()
+            }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if selecting {
@@ -1673,9 +1681,11 @@ struct ClusterDetailView: View {
                     }
                     selecting = false
                     selected = []
-                    app.notify("已移出 \(refs.count) 张照片,不再参与归组(下次重新归组时重算)")
+                    app.notify("已移出 \(refs.count) 张照片,正在增量归组…")
                     onExclude?(refs)
-                    dismiss()
+                    // 归组已经在跑就留在这页等它做完(做完由 onChange(of: people.scanning) 退回);
+                    // 没启动(比如人脸模型在重建)就直接退回
+                    if people.scanning { waitingRegroup = true } else { dismiss() }
                 }
             } catch {
                 await MainActor.run { excluding = false; app.fail(error) }
@@ -1725,10 +1735,9 @@ struct ClusterDetailView: View {
                     personNames[mi] = name
                     namingMember = nil
                     if let mergeInto {
-                        app.notify("给两组都起了「\(name)」:已并成一组(下次重新归组时按合并后的结果重算)")
+                        app.notify("给两组都起了「\(name)」:正在增量归组合并…")
                         onMerge?(mi, mergeInto)
-                        // 退回上一层看并好的组(留在这里看到的是旧列表);等命名框先收起来再退,同一步里连着两个 dismiss 会被吞掉
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { dismiss() }
+                        if people.scanning { waitingRegroup = true } else { dismiss() }
                     } else {
                         app.notify(cleanup != nil
                                    ? "已把「\(cleanup)」改名为「\(name)」(\(refs.count) 张照片)"
