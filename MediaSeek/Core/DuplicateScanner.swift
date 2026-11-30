@@ -333,4 +333,64 @@ enum DuplicateScanner {
         }
         return out.sorted { $0.count > $1.count }
     }
+
+    /// 同名并组的逐脸核验(批184,用户 2026-11-30 在程玉婷的组里找到一张诊所网页截图:
+    /// 5 个医生的脸都算成她)。同名并组(第二十二批,PeopleView)把「从标签推出同一个人名」
+    /// 的碎片簇**整个**并进代表簇,不看像不像。而标签是照片级的:归组完成后 App 给已命名
+    /// 人物的照片自动补名字标签,合影里同伴的脸(低质量的脸互相像,自成一小簇)下一轮就从
+    /// 照片上继承了主人的名字,连同没标签的照片上的脸一起被拉进主人的簇。3 (44) 取证:
+    /// 程玉婷簇里对平均脸 <0.30 的脸 51 张(28 张照片,含那张 5 个医生的截图)——
+    /// mergeGroups 的逐脸核验之后不可能留下 <0.40 的成员,唯一的后门就是同名并组。
+    ///
+    /// 改法:碎片簇的成员对**代表簇**平均脸 ≥ verifyFloor 才并入(分数按代表簇重算),
+    /// 没过的留在碎片簇(不足 2 张回落单,与 mergeGroups 同约定)。代表簇的质心取并组前的
+    /// 成员,与碎片的处理顺序无关。plan 为空时原样返回。
+    static func verifiedSameNameMerge(
+        _ groups: [[(index: Int, score: Float)]], plan: [Int: Int],
+        flat: [Float], dim: Int, verifyFloor: Float
+    ) -> (merged: [[(index: Int, score: Float)]],
+          report: [(frag: Int, rep: Int, moved: Int, stayed: Int)]) {
+        guard dim > 0 else { return (groups, []) }
+        var repIdx: [Int: Int] = [:]
+        var out: [[(index: Int, score: Float)]] = []
+        var leftover: [[(index: Int, score: Float)]] = []
+        for (ci, g) in groups.enumerated() {
+            guard plan[ci] == nil else { continue }   // 碎片:成员逐张核验后并入代表
+            repIdx[ci] = out.count
+            out.append(g)
+        }
+        var centroids: [Int: [Float]] = [:]
+        var report: [(frag: Int, rep: Int, moved: Int, stayed: Int)] = []
+        flat.withUnsafeBufferPointer { fb in
+            guard let base = fb.baseAddress else { return }
+            for (frag, rep) in plan.sorted(by: { $0.key < $1.key }) {
+                guard let i = repIdx[rep] else { continue }
+                let c: [Float]
+                if let have = centroids[rep] {
+                    c = have
+                } else {
+                    // 质心只用代表簇并组前的成员(经 base 指针读:闭包期间不能再直接下标 flat)
+                    var v = [Float](repeating: 0, count: dim)
+                    for m in out[i] { for d in 0..<dim { v[d] += base[m.index * dim + d] } }
+                    var ss: Float = 0
+                    vDSP_dotpr(v, 1, v, 1, &ss, vDSP_Length(dim))
+                    let n = max(ss.squareRoot(), 1e-8)
+                    for d in 0..<dim { v[d] /= n }
+                    centroids[rep] = v
+                    c = v
+                }
+                var moved: [(index: Int, score: Float)] = []
+                var stayed: [(index: Int, score: Float)] = []
+                for m in groups[frag] {
+                    var d: Float = 0
+                    vDSP_dotpr(c, 1, base + m.index * dim, 1, &d, vDSP_Length(dim))
+                    if d >= verifyFloor { moved.append((m.index, d)) } else { stayed.append(m) }
+                }
+                out[i].append(contentsOf: moved)
+                if stayed.count >= 2 { leftover.append(stayed) }
+                report.append((frag, rep, moved.count, stayed.count))
+            }
+        }
+        return (out + leftover, report)
+    }
 }

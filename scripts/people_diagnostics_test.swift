@@ -137,7 +137,7 @@ enum PeopleDiagnosticsTest {
             .init(ref: "P3-LOCALID", landmarks: 1, rectangles: 1, afterSize: 1, afterYaw: 1, afterQuality: 1,
                   widthsPct: [12], yawsDeg: [-4], qualities: [88]),
         ], total: 4)
-        expect(sLines[0].contains("抽检 4 张零脸照片(取不到图 1 张): 重新检测能检出脸的 3 张 | 过尺寸关 2 张 | 过姿态关 2 张 | 被质量分(<0.35)挡掉 1 张 | 三道关都过 1 张"),
+        expect(sLines[0].contains("抽检 4 张零脸照片(取不到图 1 张): 重新检测能检出脸的 3 张 | 过尺寸关 2 张 | 过姿态关 2 张 | 被质量分(<0.25)挡掉 1 张 | 三道关都过 1 张"),
                "抽检行:3 张里 1 张被质量分挡掉、1 张三关都过(实际:\(sLines[0]))")
         expect(sTsv.split(separator: "\n").count == 4 && sTsv.contains("P1-LOCAL\t1\t1\t1\t1\t0\t9\t3\t21"),
                "补检表:表头 + 3 行(实际:\(sTsv))")

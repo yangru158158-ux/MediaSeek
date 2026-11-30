@@ -9,7 +9,9 @@ rem + bare multi-word merge display scale (scripts\bare_merge_scale_test.swift, 
 rem + gender-word person gate / second opinion (scripts\gender_person_gate_test.swift, batch 181)
 rem + people-grouping diagnostics tables (scripts\people_diagnostics_test.swift, batch 182)
 rem + face gate policy / one-off backfill switch (scripts\face_gate_policy_test.swift, batch 183)
-rem + face backfill bookkeeping SQL simulation (scripts\sim_face_backfill_test.py, batch 183).
+rem + face backfill bookkeeping SQL simulation (scripts\sim_face_backfill_test.py, batch 183)
+rem + people naming keep-largest rule (scripts\people_naming_test.swift, batch 184)
+rem + same-name merge verification (scripts\same_name_merge_test.swift with scripts\win_stubs, batch 184).
 rem Runs in seconds before pushing - no macOS CI queue (created 2026-10-23 after
 rem repeated capacity rejections on macOS runners during US peak hours).
 rem One-time deps:
@@ -73,7 +75,7 @@ if errorlevel 1 echo [FAIL] compile error & exit /b 1
 if errorlevel 1 exit /b 1
 
 echo == People grouping diagnostics 28 assertions (batch 182/183, local swiftc) ==
-swiftc -O -o "%TEMP%\mediaseek_people_diag_test.exe" scripts\people_diagnostics_test.swift MediaSeek\Core\PeopleDiagnostics.swift MediaSeek\Core\QueryUnderstanding.swift MediaSeek\Core\LabelZh.swift MediaSeek\Core\LabelZhExtra.swift
+swiftc -O -o "%TEMP%\mediaseek_people_diag_test.exe" scripts\people_diagnostics_test.swift MediaSeek\Core\PeopleDiagnostics.swift MediaSeek\Core\FaceGatePolicy.swift MediaSeek\Core\QueryUnderstanding.swift MediaSeek\Core\LabelZh.swift MediaSeek\Core\LabelZhExtra.swift
 if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_people_diag_test.exe"
 if errorlevel 1 exit /b 1
@@ -82,6 +84,23 @@ echo == Face gate policy 7 assertions (batch 183, local swiftc) ==
 swiftc -O -o "%TEMP%\mediaseek_face_gate_test.exe" scripts\face_gate_policy_test.swift MediaSeek\Core\FaceGatePolicy.swift
 if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_face_gate_test.exe"
+if errorlevel 1 exit /b 1
+
+echo == People naming keep-largest rule 10 assertions (batch 184, local swiftc) ==
+swiftc -O -o "%TEMP%\mediaseek_people_naming_test.exe" scripts\people_naming_test.swift MediaSeek\Core\PeopleNaming.swift
+if errorlevel 1 echo [FAIL] compile error & exit /b 1
+"%TEMP%\mediaseek_people_naming_test.exe"
+if errorlevel 1 exit /b 1
+
+echo == Same-name merge verification 16 assertions (batch 184, local swiftc + Accelerate stub) ==
+if not exist "%TEMP%\mediaseek_win_stubs\Accelerate.swiftmodule" (
+  if not exist "%TEMP%\mediaseek_win_stubs" mkdir "%TEMP%\mediaseek_win_stubs"
+  swiftc -emit-module -emit-module-path "%TEMP%\mediaseek_win_stubs\Accelerate.swiftmodule" -module-name Accelerate scripts\win_stubs\accelerate_stub.swift
+  if errorlevel 1 echo [FAIL] stub module & exit /b 1
+)
+swiftc -O -I "%TEMP%\mediaseek_win_stubs" -o "%TEMP%\mediaseek_snmerge_test.exe" scripts\same_name_merge_test.swift scripts\win_stubs\accelerate_stub.swift MediaSeek\Core\DuplicateScanner.swift scripts\win_stubs\facerecovery_stub.swift
+if errorlevel 1 echo [FAIL] compile error & exit /b 1
+"%TEMP%\mediaseek_snmerge_test.exe"
 if errorlevel 1 exit /b 1
 
 echo == Python mirror exhaustive (dictionary/labels/generic) ==

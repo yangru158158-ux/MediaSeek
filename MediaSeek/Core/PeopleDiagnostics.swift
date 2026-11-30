@@ -374,7 +374,7 @@ enum PeopleDiagnostics {
         let unfetched = max(0, (total ?? rows.count) - rows.count)
         let lines = [
             "归组取证[补检] 抽检 \(total ?? rows.count) 张零脸照片(取不到图 \(unfetched) 张): 重新检测能检出脸的 \(detected) 张 | 过尺寸关 \(sized) 张 | 过姿态关 \(yawked) 张 | "
-                + "被质量分(<0.35)挡掉 \(qualityKilled) 张 | 三道关都过 \(passed) 张(这些照片入库时本该有脸——漏检或入库分辨率更低)",
+                + "被质量分(<\(FaceGatePolicy.minQuality))挡掉 \(qualityKilled) 张 | 三道关都过 \(passed) 张(这些照片入库时本该有脸——漏检或入库分辨率更低)",
         ]
         let body = rows.map { r in
             [ref8(r.ref), String(r.landmarks), String(r.rectangles), String(r.afterSize), String(r.afterYaw),

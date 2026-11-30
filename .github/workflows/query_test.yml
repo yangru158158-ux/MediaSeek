@@ -26,9 +26,11 @@ on:
       - "scripts/gender_person_gate_test.swift"
       - "MediaSeek/Core/PeopleDiagnostics.swift"
       - "MediaSeek/Core/FaceGatePolicy.swift"
+      - "MediaSeek/Core/PeopleNaming.swift"
       - "scripts/face_gate_policy_test.swift"
       - "scripts/sim_face_backfill_test.py"
       - "scripts/people_diagnostics_test.swift"
+      - "scripts/people_naming_test.swift"
       - ".github/workflows/query_test.yml"
   push:
     branches: [main]
@@ -52,9 +54,11 @@ on:
       - "scripts/gender_person_gate_test.swift"
       - "MediaSeek/Core/PeopleDiagnostics.swift"
       - "MediaSeek/Core/FaceGatePolicy.swift"
+      - "MediaSeek/Core/PeopleNaming.swift"
       - "scripts/face_gate_policy_test.swift"
       - "scripts/sim_face_backfill_test.py"
       - "scripts/people_diagnostics_test.swift"
+      - "scripts/people_naming_test.swift"
       - ".github/workflows/query_test.yml"
 
 jobs:
@@ -141,6 +145,7 @@ jobs:
       - name: 编译并运行人物归组取证断言(批182)
         run: |
           swiftc -O MediaSeek/Core/PeopleDiagnostics.swift \
+            MediaSeek/Core/FaceGatePolicy.swift \
             MediaSeek/Core/QueryUnderstanding.swift MediaSeek/Core/LabelZh.swift \
             MediaSeek/Core/LabelZhExtra.swift scripts/people_diagnostics_test.swift -o /tmp/peoplediag
           /tmp/peoplediag
@@ -155,3 +160,12 @@ jobs:
 
       - name: 运行人脸补检清记账 SQL 同构模拟(批183)
         run: python3 scripts/sim_face_backfill_test.py
+
+      # 批184(用户 2026-11-30 在程玉婷的组里找到一张诊所网页截图,5 个医生的脸都算成她):同名并组改成逐脸核验后,
+      # 不像的碎片留在自己的簇,而它的照片带着同一个名字的标签——同一个名字只留给照片最多的那组,其余改回未命名。
+      # 归组完成与快照水化两条路径用同一判据。只依赖 Foundation
+      - name: 编译并运行人物起名收尾断言(批184)
+        run: |
+          swiftc -O MediaSeek/Core/PeopleNaming.swift \
+            scripts/people_naming_test.swift -o /tmp/peoplenaming
+          /tmp/peoplenaming

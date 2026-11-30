@@ -9,7 +9,9 @@ on:
       - "MediaSeek/Core/FaceKit.swift"
       - "MediaSeek/Core/ModelLoadTiming.swift"
       - "MediaSeek/Core/FaceGatePolicy.swift"
+      - "MediaSeek/Core/DuplicateScanner.swift"
       - "scripts/face_gate_policy_test.swift"
+      - "scripts/same_name_merge_test.swift"
       - "scripts/face_align_test.swift"
       - "MediaSeek/Core/FaceRecoveryPolicy.swift"
       - "scripts/face_recovery_policy_test.swift"
@@ -21,7 +23,9 @@ on:
       - "MediaSeek/Core/FaceKit.swift"
       - "MediaSeek/Core/ModelLoadTiming.swift"
       - "MediaSeek/Core/FaceGatePolicy.swift"
+      - "MediaSeek/Core/DuplicateScanner.swift"
       - "scripts/face_gate_policy_test.swift"
+      - "scripts/same_name_merge_test.swift"
       - "scripts/face_align_test.swift"
       - "MediaSeek/Core/FaceRecoveryPolicy.swift"
       - "scripts/face_recovery_policy_test.swift"
@@ -60,3 +64,13 @@ jobs:
           swiftc -O MediaSeek/Core/FaceGatePolicy.swift \
             scripts/face_gate_policy_test.swift -o /tmp/facegate
           /tmp/facegate
+
+      # 批184(用户 2026-11-30 在程玉婷的组里找到一张诊所网页截图:5 个医生的脸都算成她):同名并组逐脸核验——
+      # 碎片成员对代表簇平均脸 ≥ 核验线才并入,不像的留在自己的簇;代表簇的质心取并组前的成员。
+      # 用真 Accelerate(Windows 本机用 scripts/win_stubs 的桩跑同一份断言)
+      - name: 编译并运行同名并组逐脸核验断言(批184)
+        run: |
+          swiftc -O MediaSeek/Core/DuplicateScanner.swift \
+            MediaSeek/Core/FaceRecoveryPolicy.swift \
+            scripts/same_name_merge_test.swift -o /tmp/snmerge -framework Accelerate
+          /tmp/snmerge

@@ -789,7 +789,7 @@ struct PeoplePanel: View {
     /// 人名按当前标签重推——重命名/清标签无需重扫
     private func hydrateIfNeeded() {
         guard m.groups.isEmpty, !m.scanning else { return }
-        // 算法盐 a23(批183 由 a22 升:核验线 0.48→0.40 + 入库闸门放宽补检,归组结果会变):归组/补认逻辑变更必须升盐——旧快照与补认缓存不能复活旧裁决。
+        // 算法盐 a24(批184 由 a23 升:同名并组逐脸核验 + 同名只留照片最多的一组,归组结果会变):归组/补认逻辑变更必须升盐——旧快照与补认缓存不能复活旧裁决。
         // (人脸行/排除/模型)不含算法版本,163 的旧判决经快照水化+缓存命中在
         // 164 原样复活,用户看到的就是"修了没变化"。第十四批:J 破平局(同框
         // 先验裁决二义脸)改变了 U→J 的转正集合,旧快照/缓存必须作废重判;
@@ -802,7 +802,7 @@ struct PeoplePanel: View {
         // 在 -1 标记态(重建中断设备)从「不下判」变为生效,属裁决集合改变,
         // 依教训③升盐作废旧快照(验收 low)
         let ver = app.store.peopleFingerprint(
-            extra: "a23-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))")
+            extra: "a24-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))")
         guard let json = app.store.loadPeopleResults(ver: ver),
               let data = json.data(using: .utf8),
               let snap = try? JSONDecoder().decode(PeopleSnapshot.self, from: data) else {
@@ -823,8 +823,13 @@ struct PeoplePanel: View {
         m.personRefs = snap.personRefs
         // 名字重推用扫描时的簇口径分母(快照 nameScope),与扫描完成路径同判据;
         // 全量 personRefs 做分母会把补标签失败过的会话里的人物稀释成「未命名」
-        m.personNames = Self.deriveNames(personRefs: snap.nameScope ?? snap.personRefs,
-                                         tags: app.store.userTagsForRefs(allRefs))
+        let nameScope = snap.nameScope ?? snap.personRefs
+        // 批184:同名只留照片最多的一组(与归组完成路径同一判据、同一个分母),没并进去的
+        // 同名碎片重开面板后不再顶着同一个名字显示
+        let naming = PeopleNaming.keepLargestClaimOnly(
+            names: Self.deriveNames(personRefs: nameScope, tags: app.store.userTagsForRefs(allRefs)),
+            photoCounts: nameScope.mapValues { $0.count })
+        m.personNames = naming.kept
         m.assets = fetched
         m.totalPersons = snap.totalPersons
         m.unknownCount = snap.unknownCount
@@ -872,10 +877,10 @@ struct PeoplePanel: View {
         let faceModel = app.models.face
         let model = app.people   // 结果写共享模型:面板关了再开不丢(160 教训)
         // 指纹:人脸数据/排除集合/模型任一变化,快照与补认缓存自动作废;
-        // a23=算法盐(批183 由 a22 升),归组逻辑变更必须升盐(与 hydrateIfNeeded 同串;
+        // a24=算法盐(批184 由 a23 升),归组逻辑变更必须升盐(与 hydrateIfNeeded 同串;
         // a20→a21=第四十九批掩码修复激活 SigLIP 兜底层,见上)
         let ver = store.peopleFingerprint(
-            extra: "a23-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))")
+            extra: "a24-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))")
         // 「扫描中」记账 + 屏幕常亮:退后台被系统结束进程后,重开面板能明确
         // 告知「上次未完成」;常亮防前台锁屏挂起
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "peopleScanRunning")
@@ -932,7 +937,13 @@ struct PeoplePanel: View {
                 // 434/25/21 三组并存),碎片间还互相组合出「程玉婷 × 未命名」
                 // (332 张混满单人照:镜像双脸各命中一个碎片)。只要多个簇从
                 // 用户标签推出同一个人名,成员并回代表簇(簇号最小,确定性);
-                // 在路由/质心/同框统计之前合并,下游全部看到合并后的簇
+                // 在路由/质心/同框统计之前合并,下游全部看到合并后的簇。
+                // 批184(用户 2026-11-30 在程玉婷的组里找到一张诊所网页截图:5 个医生的脸都算成她;
+                // 「你确定没有改变想法,就做」):并进去之前逐脸核验——碎片成员对代表簇平均脸
+                // ≥ verifyFloor 才并入,不像的留在自己的簇(DuplicateScanner.verifiedSameNameMerge)。
+                // 此前整个并、不看像不像:归组后自动补的名字标签是照片级的,合影里同伴的脸
+                // 下一轮就从照片上继承了主人的名字,连同没标签的照片上的脸一起被拉进来
+                // (3 (44) 取证:程玉婷簇里 51 张别人的脸,对平均脸 0.01~0.30)
                 do {
                     var earlyRefs: [Int: [String]] = [:]
                     for (ci, g) in scored.enumerated() {
@@ -942,20 +953,16 @@ struct PeoplePanel: View {
                     }
                     let earlyTags = store.userTagsForRefs(
                         Array(Set(earlyRefs.values.flatMap { $0 })))
-                    let plan = FaceRecoveryPolicy.sameNameMergePlan(
-                        clusterNames: Self.deriveNames(personRefs: earlyRefs, tags: earlyTags))
+                    let earlyNames = Self.deriveNames(personRefs: earlyRefs, tags: earlyTags)
+                    let plan = FaceRecoveryPolicy.sameNameMergePlan(clusterNames: earlyNames)
                     if !plan.isEmpty {
-                        var repIdx: [Int: Int] = [:]
-                        var out: [[(index: Int, score: Float)]] = []
-                        for (ci, g) in scored.enumerated() {
-                            guard plan[ci] == nil else { continue }   // 碎片:成员并入代表
-                            repIdx[ci] = out.count
-                            out.append(g)
+                        let merged = DuplicateScanner.verifiedSameNameMerge(
+                            scored, plan: plan, flat: data.flat, dim: data.dim, verifyFloor: verifyFloor)
+                        scored = merged.merged
+                        for r in merged.report {
+                            IndexingCoordinator.DiagLog.shared.event(
+                                "同名并组[\(earlyNames[r.frag] ?? "?")] 碎片 \(r.frag) → 代表 \(r.rep): 过核验并入 \(r.moved) 张 / 没过留下 \(r.stayed) 张(留在原簇)")
                         }
-                        for (frag, rep) in plan.sorted(by: { $0.key < $1.key }) {
-                            if let i = repIdx[rep] { out[i].append(contentsOf: scored[frag]) }
-                        }
-                        scored = out
                     }
                 }
 
@@ -1113,7 +1120,15 @@ struct PeoplePanel: View {
                 for ci in persons {
                     nameScope[ci] = Array(clusterRefSets[ci] ?? []).sorted()
                 }
-                let names = Self.deriveNames(personRefs: nameScope, tags: tagMap)
+                // 批184:同名只留照片最多的一组——没并进去的同名碎片留在自己的簇,名字不重复显示
+                let naming = PeopleNaming.keepLargestClaimOnly(
+                    names: Self.deriveNames(personRefs: nameScope, tags: tagMap),
+                    photoCounts: nameScope.mapValues { $0.count })
+                let names = naming.kept
+                for d in naming.dropped {
+                    IndexingCoordinator.DiagLog.shared.event(
+                        "同名去重[\(d.name)] 簇 \(d.cluster)(\(nameScope[d.cluster]?.count ?? 0) 张照片)与照片更多的簇同名,改回未命名")
+                }
 
                 // 批182(用户 2026-11-30:「必须有数据支撑,你可以输出更多调试信息」):归组取证——只记录,不改任何结果。
                 // 三张表(脸 / 人 / 零脸)写进「文件」App → 智搜,diag 留「归组取证[…]」摘要行:有多少脸不在任何簇里
