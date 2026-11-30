@@ -103,25 +103,30 @@ final class AppModel: ObservableObject {
 
     /// 给照片/视频添加人名或主题标签(生成 Gemma 语义向量)。
     /// frame_index 用递增槽位:同一张合照可以挂多个人名(人物归组分别命名);
-    /// 已有同名标签则跳过,不重复建行
+    /// 已有同名标签则跳过,不重复建行。批195:这是用户在单张照片上亲手打的——来源记成 photo,
+    /// 归组时以它为准(照片归到这个名字的人物 / 合影组),永远不当残留清
     func addUserTag(refKey: String, tag: String) async throws {
         guard let gemma = models.gemma else { throw MSError("文本模型未就绪") }
         let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if (try? store.userTags(forRefKey: refKey))?.contains(trimmed) == true { return }
-        let vec = try await Task.detached(priority: .userInitiated) {
-            try gemma.embedDocument("person: \(trimmed)")
-        }.value
-        let slot = store.nextUserTagSlot(refKey: refKey)
-        try store.upsert(kind: .userTag, refKey: refKey, frameIndex: slot, space: gemma.space,
-                         vector: vec, title: trimmed, date: Date())
+        if (try? store.userTags(forRefKey: refKey))?.contains(trimmed) != true {
+            let vec = try await Task.detached(priority: .userInitiated) {
+                try gemma.embedDocument("person: \(trimmed)")
+            }.value
+            let slot = store.nextUserTagSlot(refKey: refKey)
+            try store.upsert(kind: .userTag, refKey: refKey, frameIndex: slot, space: gemma.space,
+                             vector: vec, title: trimmed, date: Date())
+        }
+        try? store.setUserTagOrigin(refKey: refKey, tag: trimmed, origin: VectorStore.TagOrigin.photo)
     }
 
     /// 批量给一组照片挂同一标签:同名标签向量相同,只嵌一次;
     /// 查重一次批量读,写行逐张。此前人物归组命名逐张调 addUserTag,
     /// 每张跑一次 Gemma 推理,命名两千张要几十分钟(146 用户实测
-    /// 「一直在命名中」);批量后秒级
-    func addUserTag(_ tag: String, toRefs refs: [String]) async throws {
+    /// 「一直在命名中」);批量后秒级。
+    /// `origin`(批195):photo = 用户亲手指定了这几张(搜索页批量打标签、把一组命名成「A×B」)——已有的同名标签也升成 photo;
+    /// name = 给整组命名时跟着打的;auto = 归组完成后自动补的。后两种只给新建的行记来源,不改动已有的
+    func addUserTag(_ tag: String, toRefs refs: [String], origin: String) async throws {
         guard let gemma = models.gemma else { throw MSError("文本模型未就绪") }
         let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !refs.isEmpty else { return }
@@ -133,6 +138,12 @@ final class AppModel: ObservableObject {
             let slot = store.nextUserTagSlot(refKey: ref)
             try store.upsert(kind: .userTag, refKey: ref, frameIndex: slot, space: gemma.space,
                              vector: vec, title: trimmed, date: Date())
+            try? store.setUserTagOrigin(refKey: ref, tag: trimmed, origin: origin)
+        }
+        if origin == VectorStore.TagOrigin.photo {
+            for ref in refs {
+                try? store.setUserTagOrigin(refKey: ref, tag: trimmed, origin: origin)
+            }
         }
     }
 

@@ -59,4 +59,16 @@ enum PeopleRouting {
         }
         return Decision(key: key, bucket: unexplainedFaces ? .others : .combo, withUnnamed: false)
     }
+
+    /// 亲手指定的名字优先(批195;用户 2026-11-30 夜:「不可能靠人脸识别正确划分、只能我手动」):
+    /// 照片上带着用户亲手打的人物名字(key = 这些人物簇)——归组时不再看人脸识别认出了谁。
+    /// 一个名字 → 他的组(还有认不出的同行脸时进「与其他人」);不止一个 → 这些人的合影组。
+    /// key 为空不该走到这里,按「不确定人物」
+    static func byManualTags(key: Set<Int>, unexplained: Int) -> Decision {
+        guard !key.isEmpty else { return Decision(key: [], bucket: .unknown, withUnnamed: false) }
+        if key.count == 1, unexplained >= 1 {
+            return Decision(key: key, bucket: .others, withUnnamed: false)
+        }
+        return Decision(key: key, bucket: .combo, withUnnamed: false)
+    }
 }

@@ -143,3 +143,7 @@ if errorlevel 1 exit /b 1
 echo == Excluded photos SQL simulation (batch 190, Python sqlite3) ==
 python scripts\sim_face_block_test.py
 if errorlevel 1 exit /b 1
+
+echo == User tag origin SQL simulation (batch 195, Python sqlite3) ==
+python scripts\sim_tag_origin_test.py
+if errorlevel 1 exit /b 1

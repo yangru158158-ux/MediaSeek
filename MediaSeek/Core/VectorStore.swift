@@ -84,6 +84,11 @@ final class VectorStore {
         // 排除行可以「隐藏」——照片照样不参与归组,只是不再出现在「已排除的照片」名单里,
         // 点「显示已隐藏的」才找得回来。旧行补列,默认 0 = 照常显示
         try? exec("ALTER TABLE face_block ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+        // 批195(用户 2026-11-30 夜:「不可能靠人脸识别正确划分、只能我手动,你要负责把用户设置保存下来,正确合并」):
+        // 名字标签是怎么来的——photo = 用户亲手指定(照片详情页的「我的标签」、搜索页批量打标签、把一组命名成「A×B」);
+        // name = 给整组命名时跟着打上的;auto = 归组完成后自动补的。残留清理只动 name / auto,photo 永远保留;
+        // 没有记录的行是这一版之前打的(旧),不自动删,只在用户给整组命名时按「不是亲手指定的」清
+        try exec("CREATE TABLE IF NOT EXISTS user_tag_origin(ref_key TEXT NOT NULL, tag TEXT NOT NULL, origin TEXT NOT NULL, PRIMARY KEY(ref_key, tag))")
         // 一次性迁移:132 版人脸对齐几何错误(变换顺序反+y 轴未翻转),全部对齐图
         // 是黑图、人脸嵌入彼此相同(36 张脸归一组实锤)——清空脸向量与记账,
         // 下一次同步自动全量重嵌(走修复后的对齐)
@@ -921,6 +926,10 @@ final class VectorStore {
         defer { sqlite3_finalize(stmt4) }
         sqlite3_bind_text(stmt4, 1, refKey, -1, Self.transient)
         sqlite3_step(stmt4)
+        let stmt5 = try prepare("DELETE FROM user_tag_origin WHERE ref_key = ?")
+        defer { sqlite3_finalize(stmt5) }
+        sqlite3_bind_text(stmt5, 1, refKey, -1, Self.transient)
+        sqlite3_step(stmt5)
     } }
 
     func deleteUserTag(refKey: String, tag: String) throws { try serialized {
@@ -929,13 +938,50 @@ final class VectorStore {
         sqlite3_bind_text(stmt, 1, refKey, -1, Self.transient)
         sqlite3_bind_text(stmt, 2, tag, -1, Self.transient)
         sqlite3_step(stmt)
+        let origin = try prepare("DELETE FROM user_tag_origin WHERE ref_key = ? AND tag = ?")
+        defer { sqlite3_finalize(origin) }
+        sqlite3_bind_text(origin, 1, refKey, -1, Self.transient)
+        sqlite3_bind_text(origin, 2, tag, -1, Self.transient)
+        sqlite3_step(origin)
     } }
 
-    /// 带着某个标签(名字整词相同)的照片编号(批193:给人物改名时,找别的组照片上残留的旧名字标签)。
-    /// 照片以外的行(视频帧等)不会挂用户标签,这里不另加 kind 以外的条件
-    func refKeysWithUserTag(_ tag: String) throws -> [String] { try serialized {
+    /// 名字标签的来源(批195,表 user_tag_origin):亲手指定(photo)> 给整组命名时打的(name)> 归组后自动补的(auto)
+    enum TagOrigin {
+        static let photo = "photo"
+        static let name = "name"
+        static let auto = "auto"
+    }
+
+    /// 记下某个标签是哪来的;已有记录时只升不降(photo > name > auto)。SQL 与 scripts/sim_tag_origin_test.py 同构
+    func setUserTagOrigin(refKey: String, tag: String, origin: String) throws { try serialized {
+        guard let db else { return }
+        let stmt = try prepare("""
+        INSERT INTO user_tag_origin(ref_key, tag, origin) VALUES(?, ?, ?)
+        ON CONFLICT(ref_key, tag) DO UPDATE SET origin = excluded.origin
+        WHERE (CASE excluded.origin WHEN 'photo' THEN 3 WHEN 'name' THEN 2 ELSE 1 END)
+            >= (CASE origin WHEN 'photo' THEN 3 WHEN 'name' THEN 2 ELSE 1 END)
+        """)
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, refKey, -1, Self.transient)
+        sqlite3_bind_text(stmt, 2, tag, -1, Self.transient)
+        sqlite3_bind_text(stmt, 3, origin, -1, Self.transient)
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw MSError("标签来源记不上") }
+    } }
+
+    /// 带着某个标签(名字整词相同)的照片编号(批193 加,批195 扩)。`origins` 不给或为空:全部;
+    /// 给了就只取这些来源的(`includeLegacy` 同时为真时,这一版之前打的、没有来源记录的也算)
+    func refKeysWithUserTag(_ tag: String, origins: Set<String>? = nil, includeLegacy: Bool = false) throws -> [String] { try serialized {
         guard let db, !tag.isEmpty else { return [] }
-        let stmt = try prepare("SELECT DISTINCT ref_key FROM items WHERE kind = 'userTag' AND title = ?")
+        let picked = (origins?.isEmpty == false) ? origins! : nil
+        let sql: String
+        if let picked {
+            let marks = "('" + picked.sorted().joined(separator: "','") + "')"
+            let legacy = includeLegacy ? " OR o.origin IS NULL" : ""
+            sql = "SELECT DISTINCT i.ref_key FROM items i LEFT JOIN user_tag_origin o ON o.ref_key = i.ref_key AND o.tag = i.title WHERE i.kind = 'userTag' AND i.title = ? AND (o.origin IN \(marks)\(legacy))"
+        } else {
+            sql = "SELECT DISTINCT ref_key FROM items WHERE kind = 'userTag' AND title = ?"
+        }
+        let stmt = try prepare(sql)
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, tag, -1, Self.transient)
         var out: [String] = []
@@ -944,6 +990,28 @@ final class VectorStore {
         }
         return out
     } }
+
+    /// 一批照片上的全部标签与各自的来源(批195:单人组页面里找残留);来源为 nil = 这之前打的(旧)
+    func userTagsWithOrigin(forRefs refKeys: [String]) throws -> [String: [(tag: String, origin: String?)]] { try serialized {
+        var out: [String: [(tag: String, origin: String?)]] = [:]
+        guard let db, !refKeys.isEmpty else { return out }
+        for chunkStart in stride(from: 0, to: refKeys.count, by: 400) {
+            let part = Array(refKeys[chunkStart..<min(chunkStart + 400, refKeys.count)])
+            let marks = String(repeating: "?,", count: part.count)
+            let stmt = try prepare("SELECT i.ref_key, i.title, o.origin FROM items i LEFT JOIN user_tag_origin o ON o.ref_key = i.ref_key AND o.tag = i.title WHERE i.kind = 'userTag' AND i.ref_key IN (\(marks.dropLast()))")
+            defer { sqlite3_finalize(stmt) }
+            for (i, id) in part.enumerated() {
+                sqlite3_bind_text(stmt, Int32(i + 1), id, -1, Self.transient)
+            }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let r = sqlite3_column_text(stmt, 0), let t = sqlite3_column_text(stmt, 1) else { continue }
+                out[String(cString: r), default: []].append(
+                    (tag: String(cString: t), origin: sqlite3_column_text(stmt, 2).map { String(cString: $0) }))
+            }
+        }
+        return out
+    } }
+
 
     /// 批量删除一组照片上的某个标签(人物重命名=覆盖:先删旧名再写新名,
     /// 否则一个人身上累积两个名字、搜谁都命中,155 用户点名要求覆盖语义)
@@ -957,6 +1025,14 @@ final class VectorStore {
             sqlite3_bind_text(stmt, Int32(i + 2), ref, -1, Self.transient)
         }
         sqlite3_step(stmt)
+        // 批195:来源记录一并删
+        let origin = try prepare("DELETE FROM user_tag_origin WHERE tag = ? AND ref_key IN (\(marks.dropLast()))")
+        defer { sqlite3_finalize(origin) }
+        sqlite3_bind_text(origin, 1, tag, -1, Self.transient)
+        for (i, ref) in refs.enumerated() {
+            sqlite3_bind_text(origin, Int32(i + 2), ref, -1, Self.transient)
+        }
+        sqlite3_step(origin)
     } }
 
     /// 清空全部人名标签(人物归组「取消命名」用):标签行连向量一起删。
@@ -965,6 +1041,9 @@ final class VectorStore {
         let stmt = try prepare("DELETE FROM items WHERE kind = 'userTag'")
         defer { sqlite3_finalize(stmt) }
         sqlite3_step(stmt)
+        let origin = try prepare("DELETE FROM user_tag_origin")
+        defer { sqlite3_finalize(origin) }
+        sqlite3_step(origin)
     } }
 
     /// 保存 OCR 文字(每资产一行,重复覆盖)。

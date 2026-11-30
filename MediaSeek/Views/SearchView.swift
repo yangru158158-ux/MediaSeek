@@ -726,7 +726,7 @@ struct SearchView: View {
         Task {
             do {
                 // 批量通道:向量只嵌一次(此前逐张推理,几百张要几分钟)
-                try await app.addUserTag(tag, toRefs: refs)
+                try await app.addUserTag(tag, toRefs: refs, origin: VectorStore.TagOrigin.photo)   // 批195:搜索页批量打标签 = 用户亲手指定
                 await MainActor.run { app.notify("已为 \(refs.count) 个项目添加标签「\(tag)」") }
             } catch {
                 await MainActor.run { app.fail(error) }

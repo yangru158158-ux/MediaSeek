@@ -33,6 +33,7 @@ on:
       - "scripts/people_incremental_test.swift"
       - "scripts/sim_recover_cache_test.py"
       - "scripts/sim_face_block_test.py"
+      - "scripts/sim_tag_origin_test.py"
       - "scripts/face_gate_policy_test.swift"
       - "scripts/sim_face_backfill_test.py"
       - "scripts/people_diagnostics_test.swift"
@@ -67,6 +68,7 @@ on:
       - "scripts/people_incremental_test.swift"
       - "scripts/sim_recover_cache_test.py"
       - "scripts/sim_face_block_test.py"
+      - "scripts/sim_tag_origin_test.py"
       - "scripts/face_gate_policy_test.swift"
       - "scripts/sim_face_backfill_test.py"
       - "scripts/people_diagnostics_test.swift"
@@ -208,3 +210,8 @@ jobs:
       # 清索引时顺带清排除行——SQL 与 VectorStore 逐字相同,真 sqlite3 执行
       - name: 运行已排除照片 SQL 同构模拟(批190)
         run: python3 scripts/sim_face_block_test.py
+
+      # 批195(用户 2026-11-30 夜:「不可能靠人脸识别正确划分、只能我手动,你要负责把用户设置保存下来」):名字标签的来源
+      # (photo / name / auto,只升不降)与按来源找标签——SQL 与 VectorStore 逐字相同,真 sqlite3 执行
+      - name: 运行名字标签来源 SQL 同构模拟(批195)
+        run: python3 scripts/sim_tag_origin_test.py

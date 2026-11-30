@@ -54,8 +54,19 @@ enum PeopleRoutingTest {
         let unnamedRecovered = PeopleRouting.decide(stored: [27], recovered: [28], reason: 1, unexplained: 0, persons: persons, named: named)
         expect(unnamedRecovered.bucket == .unnamedTogether, "库存一个未命名 + 现场补认另一个未命名:进「未命名人物的合影」")
 
+        // ---- 批195:亲手指定的名字优先于人脸识别(用户:「刚才那个就是程玉婷×杨如合影,手动命名它,你该把它放到正确组里去」) ----
+        let manualSolo = PeopleRouting.byManualTags(key: [0], unexplained: 0)
+        expect(manualSolo == .init(key: [0], bucket: .combo, withUnnamed: false), "亲手打了一个名字:进他的组(不看人脸认出了谁)")
+        let manualSoloOthers = PeopleRouting.byManualTags(key: [0], unexplained: 1)
+        expect(manualSoloOthers == .init(key: [0], bucket: .others, withUnnamed: false), "亲手打了一个名字 + 认不出的同行脸:进「他 与其他人」(不装作单人)")
+        let manualPair = PeopleRouting.byManualTags(key: [0, 1], unexplained: 0)
+        expect(manualPair == .init(key: [0, 1], bucket: .combo, withUnnamed: false), "亲手打了「程玉婷×杨如」:进「程玉婷 × 杨如」")
+        let manualPairOthers = PeopleRouting.byManualTags(key: [2, 0], unexplained: 2)
+        expect(manualPairOthers == .init(key: [0, 2], bucket: .combo, withUnnamed: false), "合影名 + 还有认不出的脸:仍进合影组(用户说了算)")
+        expect(PeopleRouting.byManualTags(key: [], unexplained: 0).bucket == .unknown, "没有亲手打的名单(不该走到这里):按「不确定人物」")
+
         if failed.isEmpty {
-            print("PASS: 照片路由 \(passed) 项断言全部通过(有名字在场 / 与其他人 / 补认 / 纯单人确认 / 不确定人物 / 未命名单独 / 未命名合影)")
+            print("PASS: 照片路由 \(passed) 项断言全部通过(有名字在场 / 与其他人 / 补认 / 纯单人确认 / 不确定人物 / 未命名单独 / 未命名合影 / 亲手指定的名字优先)")
         } else {
             print("FAIL: 照片路由 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }

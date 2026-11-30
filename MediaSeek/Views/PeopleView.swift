@@ -248,7 +248,7 @@ struct PeoplePanel: View {
             } label: {
                 Label("清除全部人名标签", systemImage: "tag.slash")
             }
-            Text("合影会自动补认同行者:认得出的进组合组,认不出的进「与某人 与其他人」,纯单人照留在单人组。组内可排除错误照片;命名后搜索名字即命中全部照片。移出的照片在「已排除的照片」里可以查看、恢复、隐藏或删除(隐藏的照样不参与归组,只是不在名单里)。给两个组起同一个名字会先问一句「是不是同一个人」,确认后才整簇合并;要拆开:进那个人的组点「排除」、选照片、点「拆出所选」。")
+            Text("合影会自动补认同行者:认得出的进组合组,认不出的进「与某人 与其他人」,纯单人照留在单人组。组内可排除错误照片;命名后搜索名字即命中全部照片。移出的照片在「已排除的照片」里可以查看、恢复、隐藏或删除(隐藏的照样不参与归组,只是不在名单里)。给两个组起同一个名字会先问一句「是不是同一个人」,确认后才整簇合并;要拆开:进那个人的组点「排除」、选照片、点「拆出所选」。人脸认不准时以你为准:合影认不出来,就把那一组命名成「A×B」(A、B 是起过名字的人物),照片归到「A × B」;在单张照片的「我的标签」里打的人名也一样算数。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
     }
@@ -338,7 +338,8 @@ struct PeoplePanel: View {
                                people: m,
                                onExclude: { refs in excludeNow(refs) },
                                onMerge: { from, into in mergeNow(from, into: into) },
-                               onDetach: { refs in detachNow(refs) })
+                               onDetach: { refs in detachNow(refs) },
+                               onCombo: { refs in comboNow(refs) })
         } label: {
             HStack(spacing: 12) {
                 Group {
@@ -412,6 +413,13 @@ struct PeoplePanel: View {
     private func detachNow(_ refs: [String]) {
         let shown = refs.sorted().prefix(8).map { String($0.prefix(8)) }.joined(separator: " ")
         IndexingCoordinator.DiagLog.shared.event("人物归组: 拆出 \(refs.count) 张照片(\(shown))→ 马上增量归组")
+        start()
+    }
+
+    /// 把一组指定成「A×B」的合影(批195):名字标签已打,马上做一次增量归组,照片按亲手指定的名单进「A × B」
+    private func comboNow(_ refs: [String]) {
+        let shown = refs.sorted().prefix(8).map { String($0.prefix(8)) }.joined(separator: " ")
+        IndexingCoordinator.DiagLog.shared.event("人物归组: 指定合影 \(refs.count) 张(\(shown))→ 马上增量归组")
         start()
     }
 
@@ -1292,14 +1300,31 @@ struct PeoplePanel: View {
                 //  ③ 只有没名字的人物:一个人 → 他自己的组;不止一个 → 统一的「未命名人物的合影」
                 var unnamedTogetherRefs: [String] = []
                 var unnamedTogetherScores: [Float] = []
+                // 批195(用户:「不可能靠人脸识别正确划分、只能我手动,你要负责把用户设置保存下来,正确合并」):亲手指定的名字优先——
+                // 照片详情页的「我的标签」、搜索页批量打标签、把一组命名成「A×B」,来源都是 photo。
+                // 照片上有哪些人物的名字,就归到那些人物的组(一个 → 他的组;不止一个 → 合影组),不看人脸认出了谁
+                var manualKeys: [String: Set<Int>] = [:]
+                for (ci, name) in names {
+                    for r in (try? store.refKeysWithUserTag(name, origins: [VectorStore.TagOrigin.photo])) ?? [] {
+                        manualKeys[r, default: []].insert(ci)
+                    }
+                }
+                let blockedRefs = Set(app.store.blockedFacePhotoStates().map { $0.ref })
+                // 亲手指定过、库里却没有任何簇的脸的照片,缩略图也要取得回来
+                let manualFetch = PHAsset.fetchAssets(
+                    withLocalIdentifiers: manualKeys.keys.filter { fetched[$0] == nil && !blockedRefs.contains($0) }, options: nil)
+                manualFetch.enumerateObjects { a, _, _ in fetched[a.localIdentifier] = a }
                 for (r, cs) in refClusters {
                     let libKey = cs.intersection(persons)
                     let rec = recovered[r]
                     if let rec { reasonsMap[r] = (rec.reason, rec.note); detailsMap[r] = rec.detail }
                     if let rec, !rec.recovered.isSubset(of: libKey) { statRecovered += 1 }
-                    let decision = PeopleRouting.decide(
+                    var decision = PeopleRouting.decide(
                         stored: cs, recovered: rec?.recovered, reason: rec?.reason,
                         unexplained: rec?.unexplained ?? 0, persons: persons, named: named)
+                    if let manual = manualKeys[r], !blockedRefs.contains(r) {
+                        decision = PeopleRouting.byManualTags(key: manual, unexplained: rec?.unexplained ?? 0)
+                    }
                     let best = cs.compactMap { clusterBest[$0]?[r] }.max() ?? Float(1)
                     switch decision.bucket {
                     case .unknown:
@@ -1318,6 +1343,12 @@ struct PeoplePanel: View {
                         entry.refs.append(r); entry.scores.append(best)
                         comboMap[decision.key] = entry
                     }
+                }
+                // 亲手指定过、库里没有任何簇的脸的照片(没检出脸 / 脸都太小):按手动名单直接进对应的组(已排除的不回来)
+                for (r, key) in manualKeys where refClusters[r] == nil && !blockedRefs.contains(r) {
+                    var entry = comboMap[key] ?? ([], [])
+                    entry.refs.append(r); entry.scores.append(1)
+                    comboMap[key] = entry
                 }
                 var ordered: [(members: [Int], refs: [String], scores: [Float], withOthers: Bool)] =
                     comboMap.map { (Array($0.key).sorted(), $0.value.refs, $0.value.scores, false) }
@@ -1347,6 +1378,32 @@ struct PeoplePanel: View {
                     }
                 }
                 for ci in refsOf.keys { refsOf[ci] = Array(Set(refsOf[ci] ?? [])).sorted() }
+                // 批195(用户 2026-11-30 夜:「里面为什么还残留青青的名字,去不掉吗,都重新归组过还有残留」):
+                // 名字标签不再对得上归属的就撤——归组后自动补的(auto)、给整组命名时跟着打的(name),
+                // 照片已经不在这位人物的任何一个组里 → 删。用户亲手指定的(photo)永远不动;
+                // 这一版之前打的(没有来源记录)也不动,只由用户在组页面里「清掉旧名字标签」或给整组命名时清
+                var routedByName: [String: Set<String>] = [:]
+                for g in ordered {
+                    for ci in g.members where persons.contains(ci) {
+                        if let n = names[ci] { routedByName[n, default: []].formUnion(g.refs) }
+                    }
+                }
+                var staleRemoved = 0
+                for n in Set(names.values) {
+                    let tagged = (try? store.refKeysWithUserTag(n, origins: [VectorStore.TagOrigin.auto, VectorStore.TagOrigin.name])) ?? []
+                    let stale = PeopleNaming.residualTagRefs(tag: n, taggedRefs: tagged, keepers: [routedByName[n] ?? []])
+                    guard !stale.isEmpty else { continue }
+                    do {
+                        try store.deleteUserTag(n, refs: stale)
+                        staleRemoved += stale.count
+                    } catch {
+                        IndexingCoordinator.DiagLog.shared.event("人物归组: 撤「\(n)」的残留标签失败: \(error)")
+                    }
+                }
+                if staleRemoved > 0 {
+                    IndexingCoordinator.DiagLog.shared.event(
+                        "人物归组: 撤掉 \(staleRemoved) 个不再对得上归属的名字标签(归组后自动补的 / 给整组命名时打的)")
+                }
 
                 // 批182(用户 2026-11-30:「必须有数据支撑,你可以输出更多调试信息」):归组取证——只记录,不改任何结果。
                 // 三张表(脸 / 人 / 零脸)写进「文件」App → 智搜,diag 留「归组取证[…]」摘要行:有多少脸不在任何簇里
@@ -1429,7 +1486,7 @@ struct PeoplePanel: View {
                 var tagSyncFails = 0
                 for (ci, name) in names {
                     if let refs = refsOf[ci], !refs.isEmpty {
-                        do { try await app.addUserTag(name, toRefs: refs) }
+                        do { try await app.addUserTag(name, toRefs: refs, origin: VectorStore.TagOrigin.auto) }
                         catch { tagSyncFails += 1 }
                     }
                 }
@@ -1568,6 +1625,8 @@ struct ClusterDetailView: View {
     var onMerge: ((Int, Int) -> Void)?
     /// 从本人里拆出照片后的回调(批193:父级马上做一次增量归组)
     var onDetach: (([String]) -> Void)?
+    /// 把一组指定成「A×B」合影后的回调(批195:父级马上做一次增量归组)
+    var onCombo: (([String]) -> Void)?
     @Environment(\.dismiss) private var dismiss
     /// 批188(用户:「马上做到增量扫描,做完增量再退出」):移出 / 合并之后留在这页等增量归组,做完再退回上一层
     @State private var waitingRegroup = false
@@ -1744,7 +1803,7 @@ struct ClusterDetailView: View {
         } message: {
             let n = namingMember.flatMap { personRefs[$0] }?.count ?? 0
             let extra = max(n - refs.count, 0)
-            Text("命名的是「人」不是「组」:该人物出现的全部 \(n) 张照片都会打上这个名字(本组 \(refs.count) 张 + 合影/多人照 \(extra) 张);搜索名字即可全部找到")
+            Text("命名的是「人」不是「组」:该人物出现的全部 \(n) 张照片都会打上这个名字(本组 \(refs.count) 张 + 合影/多人照 \(extra) 张);搜索名字即可全部找到。合影认不出来时,可以写成「程玉婷×杨如」(两个人都要先起过名字):这些照片就归到「程玉婷 × 杨如」,以后重新归组也保持")
         }
         // 批193:命名弹窗关掉之后再弹确认(两个弹窗不能同时出示,所以等 naming 变回 false)
         .onChange(of: naming) { _, shown in
@@ -1782,13 +1841,18 @@ struct ClusterDetailView: View {
             var map: [String: PHAsset] = [:]
             fetch.enumerateObjects { a, _, _ in map[a.localIdentifier] = a }
             assets = map
-            // 批193:只在「没有名字的单人组」里找——这种组的照片里不会有有名的人物(路由保证),带着的名字标签一定是残留
+            // 批193 / 195:单人组里找残留——照片带着别的有名人物的名字,却不是用户亲手在单张照片上指定的(来源 photo)。
+            // 没名字的单人组:别的名字都是残留(这种组的照片里不会有有名的人物,路由保证);
+            // 有名字的单人组:别的名字若真在里面,这一组就该是合影组 → 也不是认出来的,算残留
             staleTags = []
-            if members.count == 1, (personNames[members[0]] ?? "").isEmpty {
-                let named = Set(personNames.values.filter { !$0.isEmpty })
+            if members.count == 1 {
+                let own = personNames[members[0]] ?? ""
+                let named = Set(personNames.values.filter { !$0.isEmpty && $0 != own })
+                let rows = (try? app.store.userTagsWithOrigin(forRefs: refs)) ?? [:]
                 var seen = Set<String>()
-                staleTags = app.store.userTagsForRefs(refs).values.flatMap { $0 }
-                    .filter { named.contains($0) && seen.insert($0).inserted }.sorted()
+                staleTags = rows.values.flatMap { $0 }
+                    .filter { named.contains($0.tag) && $0.origin != VectorStore.TagOrigin.photo && seen.insert($0.tag).inserted }
+                    .map { $0.tag }.sorted()
             }
         }
     }
@@ -1913,15 +1977,72 @@ struct ClusterDetailView: View {
     }
 
     /// 命名弹窗的「命名」(批193):名字已有别的组在用 → 先弹确认(是同一个人才合并——合并后整簇并入、不看像不像,
-    /// 想拆开只能进那一组把照片「拆出」);没有别的组在用 → 直接写
+    /// 想拆开只能进那一组把照片「拆出」);没有别的组在用 → 直接写。
+    /// 批195:写成「A×B」是合影名 → 不给这个人物簇改名,给这些照片亲手打上 A、B 两个名字,归组时归进「A × B」
     private func applyName() {
         guard let mi = namingMember, !applying else { return }
         let name = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
-        if let target = mergeTarget(name: name, member: mi) {
+        let parts = PeopleNaming.comboParts(name)
+        if parts.count >= 2 {
+            applyCombo(parts, member: mi)
+        } else if let target = mergeTarget(name: name, member: mi) {
             pendingMerge = (name: name, member: mi, target: target)
         } else {
             commitName(name: name, member: mi)
+        }
+    }
+
+    /// 命名成「A×B」(批195;用户 2026-11-30 夜:「刚才那个就是程玉婷×杨如合影,手动命名它,你该把它放到正确组里去,不是造成混乱,
+    /// 你该识别这是一个合并组名字」):这些照片是 A 和 B 的合影。A、B 必须已经是起过名字的人物。
+    /// 给每张照片亲手打上 A、B(来源 photo:归组时以它为准、不随人脸识别走、永远不会被当残留清掉);
+    /// 这些照片上别的名字(不是亲手指定的)去掉;这个人物簇本身不改名、不并。马上增量归组 → 路由进「A × B」
+    private func applyCombo(_ parts: [String], member mi: Int) {
+        guard !applying else { return }
+        let known = Set(personNames.values.filter { !$0.isEmpty })
+        let unknown = parts.filter { !known.contains($0) }
+        guard unknown.isEmpty else {
+            app.notify("「\(unknown.joined(separator: "、"))」还不是人物的名字。合影写成「A×B」时,A、B 都要先起过名字")
+            return
+        }
+        applying = true
+        let refs = personRefs[mi] ?? []
+        guard !refs.isEmpty else {
+            applying = false
+            app.notify("这一组里没有照片,没法指定合影")
+            return
+        }
+        let refSet = Set(refs)
+        let title = parts.joined(separator: " × ")
+        let others = known.subtracting(parts).sorted()
+        Task {
+            do {
+                for p in parts {
+                    try await app.addUserTag(p, toRefs: refs, origin: VectorStore.TagOrigin.photo)
+                }
+                // 别的有名人物在这些照片上的标签:不是亲手指定的就去掉(用户说了,这是 A×B 的合影)
+                var removed = 0
+                for y in others {
+                    let all = Set(try app.store.refKeysWithUserTag(y))
+                    let manual = Set(try app.store.refKeysWithUserTag(y, origins: [VectorStore.TagOrigin.photo]))
+                    let stale = all.subtracting(manual).intersection(refSet).sorted()
+                    guard !stale.isEmpty else { continue }
+                    try app.store.deleteUserTag(y, refs: stale)
+                    removed += stale.count
+                }
+                IndexingCoordinator.DiagLog.shared.event(
+                    "人物归组: 指定 \(refs.count) 张照片是「\(title)」的合影(亲手打上 \(parts.map { "「\($0)」" }.joined()))"
+                    + (removed > 0 ? ",去掉 \(removed) 个别的名字标签" : ""))
+                await MainActor.run {
+                    applying = false
+                    namingMember = nil
+                    app.notify("已把 \(refs.count) 张照片归到「\(title)」(手动指定,重新归组也保持)")
+                    onCombo?(refs)
+                    if people.scanning { waitingRegroup = true } else { dismiss() }
+                }
+            } catch {
+                await MainActor.run { applying = false; app.fail(error) }
+            }
         }
     }
 
@@ -1929,6 +2050,7 @@ struct ClusterDetailView: View {
         guard !applying else { return }
         applying = true
         let refs = personRefs[mi] ?? []
+        let refSet = Set(refs)
         // 批186:记锚用该簇**自己的**照片(nameScope)——3 (46) 上用了含合影的全量 personRefs,
         // 重合不到一半,锚没生效(用户把 8 张那组改名「程玉婷」,重新归组后仍是未命名);没有时才退回全量
         let coreRefs = nameScope[mi] ?? refs
@@ -1942,6 +2064,17 @@ struct ClusterDetailView: View {
             personRefs.filter { $0.key != mi && personNames[$0.key] == c }.map { Set($0.value) }
         } ?? []
         let mergeInto = mergeTarget(name: name, member: mi)
+        // 批195:别的有名人物现在归在哪些照片上(含合影;在主线程上先读出来)——用户说这一组是「name」,
+        // 这些照片上别的名字(不是亲手指定的、也不在那些人物的组里)就是残留,一并撤
+        var othersRouted: [(name: String, refs: Set<String>)] = []
+        for (k, y) in personNames
+        where k != mi && !y.isEmpty && y != name && y != (cleanup ?? "") {
+            if let i = othersRouted.firstIndex(where: { $0.name == y }) {
+                othersRouted[i].refs.formUnion(personRefs[k] ?? [])
+            } else {
+                othersRouted.append((name: y, refs: Set(personRefs[k] ?? [])))
+            }
+        }
         Task {
             do {
                 if let cleanup {
@@ -1957,7 +2090,22 @@ struct ClusterDetailView: View {
                     }
                 }
                 // 批量通道:向量只嵌一次(此前逐张推理,命名两千张要几十分钟)
-                try await app.addUserTag(name, toRefs: refs)
+                try await app.addUserTag(name, toRefs: refs, origin: VectorStore.TagOrigin.name)
+                // 批195(用户:「里面为什么还残留青青的名字,去不掉吗,都重新归组过还有残留」):
+                // 这组照片上别的有名人物的名字,不是亲手指定的、也不在那些人物的组里 → 撤。
+                //(「未命名#19」顶着「青青」那种:给这组起名之后,「青青」就不该还在)
+                var othersRemoved = 0
+                for other in othersRouted {
+                    let all = Set(try app.store.refKeysWithUserTag(other.name))
+                    let manual = Set(try app.store.refKeysWithUserTag(other.name, origins: [VectorStore.TagOrigin.photo]))
+                    let stale = all.subtracting(manual).subtracting(other.refs).intersection(refSet).sorted()
+                    guard !stale.isEmpty else { continue }
+                    try app.store.deleteUserTag(other.name, refs: stale)
+                    othersRemoved += stale.count
+                }
+                if othersRemoved > 0 {
+                    IndexingCoordinator.DiagLog.shared.event("人物归组: 给这一组命名「\(name)」,撤掉 \(othersRemoved) 个别的名字的残留标签")
+                }
                 // 批185 / 186:记锚——用户亲自给这一组起了这个名字;同一个名字可以有多份锚
                 //(给几个组起同一个名字 = 它们是同一个人);改名时只去掉这个名字下属于本组的那一份
                 // 批193:改名时把这个组名下的锚(含并进来的小组那几份)一起搬到新名字(PeopleNaming.renamed)——

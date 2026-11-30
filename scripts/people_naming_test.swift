@@ -157,6 +157,18 @@ enum PeopleNamingTest {
         let noAnchors = PeopleNaming.withAnchoredNames([0: "程玉婷"], photoSets: [0: bigSet, 3: Set<String>()], tags: tags14, anchors: [:])
         expect(noAnchors.names == [0: "程玉婷"] && noAnchors.applied.isEmpty, "按锚认定:没有锚时原样返回")
 
+        // ---- 批195:命名写成「A×B」是合影名(用户 2026-11-30 夜:「你该识别这是一个合并组名字」) ----
+        expect(PeopleNaming.comboParts("程玉婷×杨如") == ["程玉婷", "杨如"], "合影名:「程玉婷×杨如」拆成两个人名")
+        expect(PeopleNaming.comboParts(" 程玉婷 × 杨如 ") == ["程玉婷", "杨如"], "合影名:两边空格不算")
+        expect(PeopleNaming.comboParts("A*B") == ["A", "B"] && PeopleNaming.comboParts("A＊B") == ["A", "B"]
+               && PeopleNaming.comboParts("A✕B") == ["A", "B"] && PeopleNaming.comboParts("A✖B") == ["A", "B"],
+               "合影名:分隔符认 × * ＊ ✕ ✖")
+        expect(PeopleNaming.comboParts("A×B×C") == ["A", "B", "C"] && PeopleNaming.comboParts("A××B") == ["A", "B"], "合影名:三个人也行;连着的分隔符忽略")
+        expect(PeopleNaming.comboParts("汉堡").isEmpty && PeopleNaming.comboParts("×").isEmpty
+               && PeopleNaming.comboParts("A×").isEmpty && PeopleNaming.comboParts(" × ").isEmpty, "不是合影名:普通人名 / 只有分隔符 / 只有一边 → 空(按普通人名处理)")
+        expect(PeopleNaming.comboParts("Max").isEmpty && PeopleNaming.comboParts("iPhone X").isEmpty
+               && PeopleNaming.comboParts("小x").isEmpty, "不是合影名:字母 x / X 不当分隔符")
+
         // ---- 批193:去锚 / 改名搬锚:按完整照片集合比对 ----
         // 以前按 60 个样本比对:大组(上千张)里夹着的小组锚(几张)一张都碰不到 → 改名时旧名字下删不干净,
         // 新名字下又只有大组自己的样本、小组盖不住 → 下一轮小组裂出来,名字丢了
@@ -241,7 +253,7 @@ enum PeopleNamingTest {
                "汉堡换路:把仍顶着「汉堡」的组(这里拿 X 的照片示意)当 keepers 传进来 → 它照片上的标签不算残留")
 
         if failed.isEmpty {
-            print("PASS: 人物起名收尾 \(passed) 项断言全部通过(兜底 / 锚的样本编解码 / 记锚去锚 / 主人保留 / 旧认领者 3 倍 / 两组同名合并 / 打平 / 单个 / 对不上 / 与顺序无关 / 用户亲自命名的不看票数 / 去锚按完整集合 / 改名搬锚 / 改名清残留标签)")
+            print("PASS: 人物起名收尾 \(passed) 项断言全部通过(兜底 / 锚的样本编解码 / 记锚去锚 / 主人保留 / 旧认领者 3 倍 / 两组同名合并 / 打平 / 单个 / 对不上 / 与顺序无关 / 用户亲自命名的不看票数 / 去锚按完整集合 / 改名搬锚 / 改名清残留标签 / 合影名拆分)")
         } else {
             print("FAIL: 人物起名收尾 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }

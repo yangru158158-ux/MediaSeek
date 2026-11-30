@@ -305,4 +305,19 @@ enum PeopleNaming {
         return Resolution(kept: kept, dropped: dropped.sorted { $0.cluster < $1.cluster },
                           keepers: keepers, reps: reps, anchored: anchored.sorted())
     }
+
+    // MARK: - 合影名(批195)
+
+    /// 合影名的分隔符:只认 ×、*、＊、✕、✖——不认字母 x / X,免得「Max」「iPhone X」这种名字被拆开
+    static let comboSeparators: [Character] = ["×", "*", "＊", "✕", "✖"]
+
+    /// 命名写成「A×B」= 这些照片是 A 和 B 的合影(用户 2026-11-30 夜:「刚才那个就是程玉婷×杨如合影,手动命名它,
+    /// 你该把它放到正确组里去,不是造成混乱,你该识别这是一个合并组名字」)。拆成几个人名;各段去首尾空白;
+    /// 少于两个非空段就不算合影名,返回空(调用方按普通人名处理)
+    static func comboParts(_ raw: String) -> [String] {
+        let parts = raw.split(whereSeparator: { comboSeparators.contains($0) })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return parts.count >= 2 ? parts : []
+    }
 }
