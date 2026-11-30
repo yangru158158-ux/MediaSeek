@@ -58,9 +58,14 @@ enum PeopleDiagnosticsTest {
             persons: [0], names: [0: "甲", 1: "青青"],
             tagsByRef: ["A-hard-LOCALID": ["甲"], "C-photo-2-LOCALID": ["青青"],
                         "ZZ-tagged-LOCALID": ["青青"], "Z2-plain-LOCALID": []],
+            // 批183:按名字反查(含库里没脸的照片)。Q1 牌上有人、Q2 牌上没写有人——两张都没脸,
+            // 之前(只从有脸的照片读标签)四张表里都找不到它们
             plates: ["ZZ-tagged-LOCALID": "people, adult, indoor", "Z2-plain-LOCALID": "People, structure",
                      "C-photo-1-LOCALID": "people, adult", "R-once-LOCALID": "outdoor, sky",
-                     "X-doc-LOCALID": "document, screenshot"],
+                     "X-doc-LOCALID": "document, screenshot",
+                     "Q1-people-LOCALID": "people, adult, indoor", "Q2-noplate-LOCALID": "indoor, table"],
+            taggedRefsByName: ["青青": ["C-photo-2-LOCALID", "ZZ-tagged-LOCALID", "Q2-noplate-LOCALID"],
+                               "甲": ["A-hard-LOCALID", "Q1-people-LOCALID", "Q2-noplate-LOCALID"]],
             rawGrouped: [0, 1, 2, 3, 4, 5, 6], personMinPhotos: 3, absorbLine: 0.43, modelBytes: 174_000_000)
         let report = PeopleDiagnostics.make(input)
 
@@ -84,20 +89,23 @@ enum PeopleDiagnosticsTest {
         // 3. 标签外:带名字标签、脸却不在本人簇里的照片
         let tagLines = report.lines.filter { $0.hasPrefix("归组取证[标签外]") }
         let jia = tagLines.first { $0.contains(" 甲: ") } ?? ""
-        expect(jia.contains("带标签照片 1 张, 脸在本人簇里 0 张, 库里没脸 0 张, 脸不在本人簇里 1 张"),
-               "甲的难认照:带标签但脸不在本人簇里(实际:\(jia))")
+        expect(jia.contains("带标签照片 3 张, 脸在本人簇里 0 张, 库里没脸 2 张:Q1-peopl Q2-nopla, 脸不在本人簇里 1 张"),
+               "甲:反查到 3 张——难认照带标签但脸不在本人簇里、Q1 / Q2 库里没脸(实际:\(jia))")
         expect(jia.contains("A-hard-L 对平均脸 0.40 对最近的脸 0.44(最像别人 - -2.00)"),
                "难认照对本人平均脸 0.40(合成时 0.39,质心带噪声),对最近的一张甲的脸 0.44;没有别的人物可混(实际:\(jia))")
         let qing = tagLines.first { $0.contains(" 青青: ") } ?? ""
-        expect(qing.contains("带标签照片 2 张, 脸在本人簇里 1 张, 库里没脸 1 张:ZZ-tagge"),
-               "青青:一张在本人簇里、一张库里没脸(实际:\(qing))")
+        expect(qing.contains("带标签照片 3 张, 脸在本人簇里 1 张, 库里没脸 2 张:Q2-nopla ZZ-tagge, 脸不在本人簇里 0 张"),
+               "青青:一张在本人簇里、两张库里没脸(含牌上没写有人的 Q2;实际:\(qing))")
 
-        // 4. 零脸:牌上有人、库里没脸(大小写不敏感;有脸的照片不算;没人的牌不算)
+        // 4. 零脸:牌上有人、库里没脸 + 带名字标签而没脸(大小写不敏感;有脸的照片不算;没人的牌不算)
         let zeroLine = report.lines.first { $0.hasPrefix("归组取证[零脸]") } ?? ""
-        expect(zeroLine.contains("牌上有人的照片=3, 其中库里一张脸都没有=2(带名字标签的 1 张)"),
-               "牌上有人的照片 3 张(people/adult、People/structure、有脸的那张),没脸的 2 张(实际:\(zeroLine))")
-        expect(report.zeroFaceSample == ["ZZ-tagged-LOCALID", "Z2-plain-LOCALID"],
-               "抽检候选:带名字标签的排最前(实际:\(report.zeroFaceSample))")
+        expect(zeroLine.contains("牌上有人的照片=4, 其中库里一张脸都没有=3; 另有牌上没写有人、但带名字标签而没脸的 1 张 → 零脸表共 4 张(带名字标签的 3 张)"),
+               "牌上有人的照片 4 张(people/adult、People/structure、有脸的那张、Q1),没脸的 3 张;牌上没写有人但带标签没脸的 Q2 也进表(实际:\(zeroLine))")
+        let noFaceLine = report.lines.first { $0.hasPrefix("归组取证[标签没脸]") } ?? ""
+        expect(noFaceLine == "归组取证[标签没脸] 带名字标签却库里没脸的照片 = 3 张, 其中牌上没写有人的 1 张 | 甲 2 张:Q1-peopl Q2-nopla | 青青 2 张:Q2-nopla ZZ-tagge",
+               "标签没脸行:按名字计数(Q2 两个名字都带,各记一次)、牌上没写有人的单列(实际:\(noFaceLine))")
+        expect(report.zeroFaceSample == ["Q1-people-LOCALID", "Q2-noplate-LOCALID", "ZZ-tagged-LOCALID", "Z2-plain-LOCALID"],
+               "抽检候选:带名字标签的排最前(甲 → 青青 → 没标签的)(实际:\(report.zeroFaceSample))")
 
         // 5. 三张表的形状
         func columns(_ tsv: String) -> [Int] { tsv.split(separator: "\n").map { $0.split(separator: "\t", omittingEmptySubsequences: false).count } }
@@ -113,10 +121,12 @@ enum PeopleDiagnosticsTest {
         expect(personCols.count == 13 && personCols[1] == "甲" && personCols[2] == "4" && personCols[3] == "4" && personCols[7] == "4"
                && personCols[11] == "-2.00",
                "人表那一行:名字、4 张脸、4 张照片、两两用 4 张、没有别的人物所以对别人最高 = -2.00(实际:\(personCols))")
-        expect(report.zeroFaceTSV.split(separator: "\n").count == 3
+        expect(report.zeroFaceTSV.split(separator: "\n").count == 5
                && report.zeroFaceTSV.contains("ZZ-tagge\tpeople, adult, indoor\t青青")
-               && report.zeroFaceTSV.contains("Z2-plain\tPeople, structure\t"),
-               "零脸表:表头 + 2 行,带牌与标签,没标签的末列留空(实际:\(report.zeroFaceTSV))")
+               && report.zeroFaceTSV.contains("Z2-plain\tPeople, structure\t")
+               && report.zeroFaceTSV.contains("Q1-peopl\tpeople, adult, indoor\t甲")
+               && report.zeroFaceTSV.contains("Q2-nopla\tindoor, table\t甲|青青"),
+               "零脸表:表头 + 4 行,带牌与标签,没标签的末列留空(实际:\(report.zeroFaceTSV))")
 
         // 6. 抽检汇总
         let (sLines, sTsv) = PeopleDiagnostics.sampleReport([

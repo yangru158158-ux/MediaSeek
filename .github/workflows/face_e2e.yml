@@ -10,6 +10,7 @@ on:
     paths:
       - "MediaSeek/Core/FaceKit.swift"
       - "MediaSeek/Core/ModelLoadTiming.swift"
+      - "MediaSeek/Core/FaceGatePolicy.swift"
       - "scripts/face_e2e_align.swift"
       - "scripts/face_e2e_score.py"
       - ".github/workflows/face_e2e.yml"
@@ -55,14 +56,16 @@ jobs:
 
       - name: 编译并运行对齐(Vision + FaceKit,与 App 同源码)
         # 批157:同 face_test.yml——FaceKit.swift 依赖 ModelLoadTiming.swift,单独编译要带上
+        # 批183:FaceKit.detect 的默认参数引用 FaceGatePolicy(入库闸门的唯一出处),也要带上
         run: |
           swiftc -O MediaSeek/Core/FaceKit.swift MediaSeek/Core/FaceRecoveryPolicy.swift \
-            MediaSeek/Core/ModelLoadTiming.swift \
+            MediaSeek/Core/ModelLoadTiming.swift MediaSeek/Core/FaceGatePolicy.swift \
             scripts/face_e2e_align.swift -o /tmp/face_e2e_align
           /tmp/face_e2e_align "$RUNNER_TEMP/aligned" "$RUNNER_TEMP"/*_[0-9].jpg "$RUNNER_TEMP"/*_[0-9].png
 
       - name: r50 打分 + 聚类/合并断言
-        # 阈值与 App 平衡模式一致(入组 0.48 / 质心连接 入组−0.06 / 剔除 0.18,与 143 同;合影组合分组是 App 展示层,不在本断言范围)。
+        # 0.48 是对齐质量的回归线,不跟 App 的线走(批183 起 App 的逐脸核验线 PeopleView.verifyFloor 是 0.40;
+        # 这里保留 0.48,免得放宽「不同人不混组」的检查;合影组合分组是 App 展示层,不在本断言范围)。
         # 质心连接:照片多的人全并拢;剔除线:模糊/误检脸清出大组
         run: |
           python scripts/face_e2e_score.py \

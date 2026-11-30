@@ -100,8 +100,12 @@ struct PeoplePanel: View {
     /// 模糊/误检脸(141 的「最弱 -6%」)由此清出大组
     private let expelFloor: Float = 0.18
     /// 逐脸核验底线(对簇质心/平均脸)= 真实同人下限 0.484 取整:
-    /// 低于它 = 比最难的真同人样本还不像,只能是别人/打印脸/误检 → 不确定组
-    private let verifyFloor: Float = 0.48
+    /// 低于它 = 比最难的真同人样本还不像,只能是别人/打印脸/误检 → 不确定组。
+    /// 批183 0.48 → 0.40(用户 2026-11-30「好的按你主意做」):3 (43) 取证——不在任何簇的 63 张脸里,
+    /// 对某个人物 ≥0.43 的 14 张全是被这条线剔掉的本人(程玉婷 0.45~0.48 十张、杨如 0.43~0.47 四张,
+    /// 其中两张带「杨如」标签作证);家人之间最高 0.41~0.58(青青↔红扬 0.44 / 0.46、杨如↔红扬 0.41 / 0.46、
+    /// 球球↔默默 0.51 / 0.58),0.40 放在家人带之下、真本人带之内——球球↔默默 是例外,装机时要看
+    private let verifyFloor: Float = 0.40
     /// 「人物」门槛:簇至少覆盖 3 张不同照片。更小的簇是一次性路人/海报误检,
     /// 不参与组合键——这是组合数不被噪声撑爆的关键(145 组合分组的教训)
     private let personMinPhotos = 3
@@ -785,7 +789,7 @@ struct PeoplePanel: View {
     /// 人名按当前标签重推——重命名/清标签无需重扫
     private func hydrateIfNeeded() {
         guard m.groups.isEmpty, !m.scanning else { return }
-        // 算法盐 a22(批76 由 a21 升):归组/补认逻辑变更必须升盐——旧快照与补认缓存不能复活旧裁决。
+        // 算法盐 a23(批183 由 a22 升:核验线 0.48→0.40 + 入库闸门放宽补检,归组结果会变):归组/补认逻辑变更必须升盐——旧快照与补认缓存不能复活旧裁决。
         // (人脸行/排除/模型)不含算法版本,163 的旧判决经快照水化+缓存命中在
         // 164 原样复活,用户看到的就是"修了没变化"。第十四批:J 破平局(同框
         // 先验裁决二义脸)改变了 U→J 的转正集合,旧快照/缓存必须作废重判;
@@ -798,7 +802,7 @@ struct PeoplePanel: View {
         // 在 -1 标记态(重建中断设备)从「不下判」变为生效,属裁决集合改变,
         // 依教训③升盐作废旧快照(验收 low)
         let ver = app.store.peopleFingerprint(
-            extra: "a22-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))")
+            extra: "a23-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))")
         guard let json = app.store.loadPeopleResults(ver: ver),
               let data = json.data(using: .utf8),
               let snap = try? JSONDecoder().decode(PeopleSnapshot.self, from: data) else {
@@ -868,10 +872,10 @@ struct PeoplePanel: View {
         let faceModel = app.models.face
         let model = app.people   // 结果写共享模型:面板关了再开不丢(160 教训)
         // 指纹:人脸数据/排除集合/模型任一变化,快照与补认缓存自动作废;
-        // a22=算法盐(批76 由 a21 升),归组逻辑变更必须升盐(与 hydrateIfNeeded 同串;
+        // a23=算法盐(批183 由 a22 升),归组逻辑变更必须升盐(与 hydrateIfNeeded 同串;
         // a20→a21=第四十九批掩码修复激活 SigLIP 兜底层,见上)
         let ver = store.peopleFingerprint(
-            extra: "a22-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))")
+            extra: "a23-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))")
         // 「扫描中」记账 + 屏幕常亮:退后台被系统结束进程后,重开面板能明确
         // 告知「上次未完成」;常亮防前台锁屏挂起
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "peopleScanRunning")
@@ -1121,10 +1125,17 @@ struct PeoplePanel: View {
                     for r in (try? store.allPhotoLabels()) ?? [] where plates[r.refKey] == nil {
                         plates[r.refKey] = r.title
                     }
+                    // 批183:按名字反查全部带标签的照片(含库里没脸的)——之前只从有脸的照片读标签,
+                    // 「带名字标签却没脸、牌上也没写有人」的照片四张表里都找不到
+                    var tagged: [String: [String]] = [:]
+                    for nm in Set(names.values) where !nm.isEmpty {
+                        tagged[nm] = (try? store.searchUserTags(query: nm)) ?? []
+                    }
                     let report = PeopleDiagnostics.make(PeopleDiagnostics.Input(
                         keys: data.keys, refs: data.refs, flat: data.flat, dim: data.dim,
                         clusters: scored, persons: persons, names: names,
                         tagsByRef: store.userTagsForRefs(Array(Set(data.refs))), plates: plates,
+                        taggedRefsByName: tagged,
                         rawGrouped: groupedIdx, personMinPhotos: personMinPhotos,
                         absorbLine: link - 0.03, modelBytes: UserDefaults.standard.integer(forKey: "faceModelSize")))
                     for line in report.lines { IndexingCoordinator.DiagLog.shared.event(line) }

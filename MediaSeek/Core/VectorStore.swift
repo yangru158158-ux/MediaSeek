@@ -1398,6 +1398,33 @@ final class VectorStore {
         return out
     } }
 
+    /// 批183(用户 2026-11-30「好的按你主意做」):入库闸门放宽(质量分 0.35→0.25、偏转 45°→60°,见 FaceGatePolicy)
+    /// 后的一次性补检——以前被旧闸门挡掉的脸:照片已记 face_done、库里一张脸都没有、而牌上写着有人或带着用户标签,
+    /// 把它们的记账清掉,photoRefKeysMissingFaces() 就会把它们卷回人脸补全队列(轻量管线,可中断可续)。
+    /// 清掉后仍检测不到脸的会重新记账、不会再被卷进来(调用方只在闸门版本变化时做一次)。
+    /// personWords = Vision 牌里表示「有人」的词(QueryUnderstanding.personFamily),按整词匹配(牌是 ", " 分隔)。
+    /// SQL 与 scripts/sim_face_backfill_test.py 同构。返回清掉记账的照片数。
+    func resetFaceDoneForFaceless(personWords: [String]) throws -> Int { try serialized {
+        guard let db, !personWords.isEmpty else { return 0 }
+        let likes = personWords.map { _ in "(', ' || l.title || ', ') LIKE ?" }.joined(separator: " OR ")
+        let stmt = try prepare("""
+        DELETE FROM face_done WHERE ref_key IN (
+            SELECT d.ref_key FROM face_done d
+            WHERE NOT EXISTS (SELECT 1 FROM items f WHERE f.kind = 'face' AND f.ref_key = d.ref_key)
+              AND (EXISTS (SELECT 1 FROM items l
+                           WHERE l.kind = 'photoLabel' AND l.ref_key = d.ref_key AND (\(likes)))
+                   OR EXISTS (SELECT 1 FROM items t
+                           WHERE t.kind = 'userTag' AND t.ref_key = d.ref_key))
+        )
+        """)
+        defer { sqlite3_finalize(stmt) }
+        for (i, w) in personWords.enumerated() {
+            sqlite3_bind_text(stmt, Int32(i + 1), "%, \(w), %", -1, Self.transient)
+        }
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw MSError("face_done 补检清理失败") }
+        return Int(sqlite3_changes(db))
+    } }
+
     /// 人脸覆盖度(设置/资料库提示用):向量总行数 + 涉及照片数 + 已记账照片数
     func faceStats() -> (faces: Int, photos: Int, done: Int) { try serialized {
         guard let db, let stmt = try? prepare("""

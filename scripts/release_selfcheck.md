@@ -495,3 +495,21 @@
    装机:点「重新归组」一次(约 10 分钟),等「归组取证[补检]」行出现再发 diag.log;四张表放电脑发路径(脸表可能上 MB,聊天附件会截断)。
    **动归组逻辑的提醒**:改 `DuplicateScanner.mergeGroups` 的输出口径会同时影响照片查重(共用),要分开;归组逻辑一改必须升
    `peopleFingerprint` 的算法盐(PeopleView 两处同一个串),否则旧快照水化后看不到变化。
+
+22. **人脸入库闸门放宽 + 一次性补检 + 逐脸核验线下调(批183,改真实行为;用户 2026-11-30「好的按你主意做」)**——依据是 3 (43)
+   的四张完整取证表:牌上写有人的照片 5037 张里 3469 张一张脸都没存(69%);抽检 200 张里过了姿态关的 53 张脸有 50 张被质量分 <0.35 挡掉;
+   63 张簇外脸里 14 张(≥0.43)是被逐脸核验线 0.48 剔掉的本人(杨如带标签的 517AB626 对本人 0.46)。改动四处:
+   ① `FaceGatePolicy.swift`(新,只依赖 Foundation)= 入库闸门的唯一出处:质量分 0.25、偏转 60°、最小脸 64px,版本串 `g2-q25-y60`。
+   `FaceKit.detect` 的默认参数引用它——唯一生产调用点是 `IndexingCoordinator.embedFaces`(富集管线与人脸补全共用);`detectUnion`
+   传显式值,不受影响。② 一次性补检:`planLibrarySync` 里在算 `missingFaces` 之前按 `FaceGatePolicy.backfillDue`(非全量重建 +
+   人脸模型已装 + 记账版本 ≠ 当前版本)调 `VectorStore.resetFaceDoneForFaceless`(牌上有人或带任意用户标签、库里没脸的照片 → 删
+   `face_done` 记账),同一轮就卷进人脸补全队列;清记账成功才记版本(`faceGateBackfillVersion`),失败下次同步重试;
+   diag「人脸补检[闸门 …] 清记账 N 张」。③ `PeopleView.verifyFloor` 0.48 → 0.40;算法盐 a22 → a23(两处)——归组必须重跑。
+   ④ 取证补盲区:`PeopleDiagnostics.Input.taggedRefsByName`(PeopleView 按簇名 `searchUserTags` 反查),零脸表 = 牌上有人没脸 ∪ 带名字
+   标签没脸;新行「归组取证[标签没脸]」。测试:`face_gate_policy_test.swift` 7 项、`sim_face_backfill_test.py` 9 项(SQL 与 VectorStore
+   逐字相同、真 sqlite3:清 5 张 / 子串不误伤 / 视频帧牌不算牌 / 第二次清 0)、`people_diagnostics_test` 27 → 28;本地十四套全过。
+   装机判据:diag 有「人脸补检[闸门 g2-q25-y60] 清记账 N 张」(N ≈ 3469 加带标签没脸的,截图里的脸本来就不入库、也会算在内);
+   补全要 App 在前台;之后「重新归组」,「归组取证[零脸]」的「一张脸都没有」应从 3469 明显下降(抽检估算 867~1283 张回来),
+   杨如 517AB626 / FA1E0530 应回到杨如的簇。D(程玉婷簇混人)等新表再定。
+   **提醒**:改闸门值必须同时升 `FaceGatePolicy.version`(否则不补检);`face_e2e_score.py` 的 0.48 是对齐质量的回归线,不跟
+   `verifyFloor` 走;`FaceKit.swift` 本机只能 `-parse`,苹果 API 的参数名逐个 grep 现有用法。

@@ -31,6 +31,9 @@ enum PeopleDiagnostics {
         var tagsByRef: [String: [String]]
         /// 照片 → Vision 牌(全牌;只有有牌的照片)
         var plates: [String: String]
+        /// 名字 → 带这个名字标签的全部照片(按名字反查 store.searchUserTags,含库里没脸的照片)。
+        /// 批183:之前标签只从「有脸的照片」读,「带名字标签却没脸、牌上也没写有人」的照片四张表里都找不到
+        var taggedRefsByName: [String: [String]] = [:]
         /// 贪心聚类时还在某个组里的脸(mergeGroups 之前)——用来数「合并后被剔除」
         var rawGrouped: Set<Int>
         var personMinPhotos: Int
@@ -242,13 +245,25 @@ enum PeopleDiagnostics {
         // —— 标签外:带名字标签、脸却不在本人簇里的照片 ——
         var facesByRef: [String: [Int]] = [:]
         for i in 0..<n { facesByRef[input.refs[i], default: []].append(i) }
-        let nameCIs: [String: [Int]] = Dictionary(
+        // 按名字反查的标签:ref → 名字集合(含有脸照片上 tagsByRef 没覆盖的)
+        var tagNamesByRef: [String: Set<String>] = [:]
+        for (nm, rs) in input.taggedRefsByName {
+            for r in rs { tagNamesByRef[r, default: []].insert(nm) }
+        }
+        func tagsOf(_ ref: String) -> String {
+            Set((input.tagsByRef[ref] ?? []) + Array(tagNamesByRef[ref] ?? [])).sorted().joined(separator: "|")
+        }
+        // 要查的名字 = 人物簇的名字 ∪ 反查表里的名字(没成人物、或库里没脸的也查)
+        let nameToCIs: [String: [Int]] = Dictionary(
             grouping: input.names.filter { !$0.value.isEmpty }, by: { $0.value })
             .mapValues { $0.map(\.key).sorted() }
-        for name in nameCIs.keys.sorted() {
-            let cis = nameCIs[name] ?? []
+        var allNames = Set(nameToCIs.keys)
+        for nm in input.taggedRefsByName.keys where !nm.isEmpty { allNames.insert(nm) }
+        for name in allNames.sorted() {
+            let cis = nameToCIs[name] ?? []
             let memberFaces = Set(cis.flatMap { clusters[$0].map(\.index) })
-            let tagged = input.tagsByRef.filter { $0.value.contains(name) }.map(\.key).sorted()
+            let tagged = Set((input.taggedRefsByName[name] ?? [])
+                             + input.tagsByRef.filter { $0.value.contains(name) }.map(\.key)).sorted()
             var inside = 0
             var noFace: [String] = []
             var outside: [String] = []
@@ -292,14 +307,32 @@ enum PeopleDiagnostics {
         }
         report.faceTSV = faceHeader + "\n" + rows.joined(separator: "\n") + "\n"
 
-        // —— 零脸:牌上有人、库里没脸的照片 ——
+        // —— 零脸:牌上有人、或带名字标签,而库里没脸的照片 ——
+        // (批183:原先只看牌;带名字标签却没脸、牌上也没写有人的照片也要进表、进抽检候选)
         var zero: [(ref: String, plate: String, tags: String)] = []
         var peoplePlates = 0
+        var zeroSeen = Set<String>()
         for (ref, plate) in input.plates where QueryUnderstanding.plateHasPerson(plate) {
             peoplePlates += 1
             if photoSet.contains(ref) { continue }
-            let tags = (input.tagsByRef[ref] ?? []).joined(separator: "|")
-            zero.append((ref, plate, tags))
+            zeroSeen.insert(ref)
+            zero.append((ref, plate, tagsOf(ref)))
+        }
+        let zeroPlateCount = zero.count
+        for (name, refs) in input.taggedRefsByName where !name.isEmpty {
+            for ref in refs where !photoSet.contains(ref) && !zeroSeen.contains(ref) {
+                zeroSeen.insert(ref)
+                zero.append((ref, input.plates[ref] ?? "(无牌)", tagsOf(ref)))
+            }
+        }
+        // 带名字标签却没脸的:按名字计数(摘要行用);其中牌上没写有人的单列——它们以前四张表里都没有
+        var taggedNoFace: [String: [String]] = [:]
+        var taggedNoFaceNoPlate = 0
+        for z in zero where !z.tags.isEmpty {
+            for nm in z.tags.split(separator: "|").map(String.init) {
+                taggedNoFace[nm, default: []].append(ref8(z.ref))
+            }
+            if !QueryUnderstanding.plateHasPerson(z.plate) { taggedNoFaceNoPlate += 1 }
         }
         zero.sort { a, b in
             let ta = !a.tags.isEmpty, tb = !b.tags.isEmpty
@@ -313,8 +346,16 @@ enum PeopleDiagnostics {
         report.zeroFaceTSV = zeroFaceHeader + "\n" + zeroRows.joined(separator: "\n") + (zeroRows.isEmpty ? "" : "\n")
         report.zeroFaceSample = Array(zero.prefix(max(0, input.sampleCap)).map(\.ref))
         report.lines.append(
-            "归组取证[零脸] 牌上有人的照片=\(peoplePlates), 其中库里一张脸都没有=\(zero.count)(带名字标签的 \(zeroTagged) 张); "
+            "归组取证[零脸] 牌上有人的照片=\(peoplePlates), 其中库里一张脸都没有=\(zeroPlateCount); "
+            + "另有牌上没写有人、但带名字标签而没脸的 \(zero.count - zeroPlateCount) 张 → 零脸表共 \(zero.count) 张(带名字标签的 \(zeroTagged) 张); "
             + "抽检候选 \(report.zeroFaceSample.count) 张(后台重新检测,结果见 归组取证-补检.tsv)")
+        if !taggedNoFace.isEmpty {
+            let parts = taggedNoFace.sorted { $0.key < $1.key }
+                .map { "\($0.key) \($0.value.count) 张:\($0.value.sorted().prefix(5).joined(separator: " "))" }
+            report.lines.append(
+                "归组取证[标签没脸] 带名字标签却库里没脸的照片 = \(zeroTagged) 张, 其中牌上没写有人的 \(taggedNoFaceNoPlate) 张 | "
+                + parts.joined(separator: " | "))
+        }
         return report
     }
 

@@ -7,7 +7,9 @@ rem + app-self screenshot storage simulation (scripts\sim_app_self_test.py, batc
 rem + search feature table row format (scripts\search_feature_row_test.swift, batch 175)
 rem + bare multi-word merge display scale (scripts\bare_merge_scale_test.swift, batch 178)
 rem + gender-word person gate / second opinion (scripts\gender_person_gate_test.swift, batch 181)
-rem + people-grouping diagnostics tables (scripts\people_diagnostics_test.swift, batch 182).
+rem + people-grouping diagnostics tables (scripts\people_diagnostics_test.swift, batch 182)
+rem + face gate policy / one-off backfill switch (scripts\face_gate_policy_test.swift, batch 183)
+rem + face backfill bookkeeping SQL simulation (scripts\sim_face_backfill_test.py, batch 183).
 rem Runs in seconds before pushing - no macOS CI queue (created 2026-10-23 after
 rem repeated capacity rejections on macOS runners during US peak hours).
 rem One-time deps:
@@ -70,10 +72,16 @@ if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_gender_gate_test.exe"
 if errorlevel 1 exit /b 1
 
-echo == People grouping diagnostics 27 assertions (batch 182, local swiftc) ==
+echo == People grouping diagnostics 28 assertions (batch 182/183, local swiftc) ==
 swiftc -O -o "%TEMP%\mediaseek_people_diag_test.exe" scripts\people_diagnostics_test.swift MediaSeek\Core\PeopleDiagnostics.swift MediaSeek\Core\QueryUnderstanding.swift MediaSeek\Core\LabelZh.swift MediaSeek\Core\LabelZhExtra.swift
 if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_people_diag_test.exe"
+if errorlevel 1 exit /b 1
+
+echo == Face gate policy 7 assertions (batch 183, local swiftc) ==
+swiftc -O -o "%TEMP%\mediaseek_face_gate_test.exe" scripts\face_gate_policy_test.swift MediaSeek\Core\FaceGatePolicy.swift
+if errorlevel 1 echo [FAIL] compile error & exit /b 1
+"%TEMP%\mediaseek_face_gate_test.exe"
 if errorlevel 1 exit /b 1
 
 echo == Python mirror exhaustive (dictionary/labels/generic) ==
@@ -90,4 +98,8 @@ if errorlevel 1 exit /b 1
 
 echo == App-self screenshot storage simulation (batch 173, Python sqlite3) ==
 python scripts\sim_app_self_test.py
+if errorlevel 1 exit /b 1
+
+echo == Face backfill bookkeeping SQL simulation (batch 183, Python sqlite3) ==
+python scripts\sim_face_backfill_test.py
 if errorlevel 1 exit /b 1

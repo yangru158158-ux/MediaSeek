@@ -79,8 +79,12 @@ enum FaceKit {
     /// ③ 质量分:VNDetectFaceCaptureQualityRequest(iOS 13+,苹果官方人脸采集
     ///    质量分 0-1,综合清晰度/光照/姿态/遮挡)低于 minQuality 跳过;
     ///    质量请求失败/单脸无质量值不拦(保守放行,不因闸门误杀全部)
-    static func detect(cg: CGImage, maxFaces: Int = 8, minFacePx: Int = 64,
-                       minQuality: Float = 0.35, maxYawDeg: Double = 45) -> [VNFaceObservation] {
+    /// 批183(用户 2026-11-30「好的按你主意做」):三道闸门的数值改从 FaceGatePolicy 取(质量分 0.35→0.25、
+    /// 偏转 45°→60°,小脸线不变)——取证:牌上写有人的照片 69% 一张脸都没存,过姿态关的脸有一半以上是被
+    /// 质量分挡掉的。显式传参的调用方(detectUnion:质量 0、偏转 360°)不受影响
+    static func detect(cg: CGImage, maxFaces: Int = 8, minFacePx: Int = FaceGatePolicy.minFacePx,
+                       minQuality: Float = FaceGatePolicy.minQuality,
+                       maxYawDeg: Double = FaceGatePolicy.maxYawDeg) -> [VNFaceObservation] {
         let request = VNDetectFaceLandmarksRequest()
         let handler = VNImageRequestHandler(cgImage: cg, options: [:])
         do {
@@ -131,8 +135,9 @@ enum FaceKit {
     }
 
     /// 批182(用户 2026-11-30:「必须有数据支撑,你可以输出更多调试信息」):归组取证的抽检——同一张图走一遍入库
-    /// 同款的三道闸门(detect:宽 ≥64px、|yaw| ≤45°、质量分 ≥0.35),报告每道闸门后还剩几张脸,以及过了尺寸关的
-    /// 每张脸的宽度(占图宽 %)、偏转角(度;-999 = 没有姿态数据)、质量分(-1 = 没有质量值,入库时放行)。
+    /// 同款的三道闸门(detect:小脸 / 姿态 / 质量分,数值取 FaceGatePolicy,批183 起质量 0.25、偏转 60°),
+    /// 报告每道闸门后还剩几张脸,以及过了尺寸关的每张脸的宽度(占图宽 %)、偏转角(度;-999 = 没有姿态数据)、
+    /// 质量分(-1 = 没有质量值,入库时放行)。
     /// 两个检测器不加闸门的计数一起给(landmarks = 关键点检测器;rectangles = 数人头检测器 ≥30px):
     /// 「牌上有人、库里却没脸」的照片是被闸门挡了、还是根本没检出,一眼可辨。只记录,不入库
     static func gateProbe(cg: CGImage) -> (landmarks: Int, rectangles: Int, afterSize: Int, afterYaw: Int, afterQuality: Int,
@@ -142,11 +147,11 @@ enum FaceKit {
         do {
             try handler.perform([request])
             let all = request.results ?? []
-            let minW = CGFloat(64) / CGFloat(max(cg.width, 1))
+            let minW = CGFloat(FaceGatePolicy.minFacePx) / CGFloat(max(cg.width, 1))
             let sized = all.filter { $0.boundingBox.width >= minW }
             let yawked = sized.filter { obs in
                 guard let yaw = obs.yaw?.doubleValue else { return true }
-                return abs(yaw) <= 45 * Double.pi / 180
+                return abs(yaw) <= FaceGatePolicy.maxYawDeg * Double.pi / 180
             }
             var qualities: [Int] = []
             var kept = 0
@@ -162,7 +167,7 @@ enum FaceKit {
                         if let so = scored.first(where: { sameBox($0.boundingBox, obs.boundingBox) }),
                            let v = so.faceCaptureQuality as? Float {
                             qualities.append(Int((v * 100).rounded()))
-                            if v >= 0.35 { kept += 1 }
+                            if v >= FaceGatePolicy.minQuality { kept += 1 }
                         } else {
                             qualities.append(-1)   // 没匹配到质量值:入库时放行(detect 同规)
                             kept += 1

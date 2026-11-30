@@ -8,6 +8,8 @@ on:
     paths:
       - "MediaSeek/Core/FaceKit.swift"
       - "MediaSeek/Core/ModelLoadTiming.swift"
+      - "MediaSeek/Core/FaceGatePolicy.swift"
+      - "scripts/face_gate_policy_test.swift"
       - "scripts/face_align_test.swift"
       - "MediaSeek/Core/FaceRecoveryPolicy.swift"
       - "scripts/face_recovery_policy_test.swift"
@@ -18,6 +20,8 @@ on:
     paths:
       - "MediaSeek/Core/FaceKit.swift"
       - "MediaSeek/Core/ModelLoadTiming.swift"
+      - "MediaSeek/Core/FaceGatePolicy.swift"
+      - "scripts/face_gate_policy_test.swift"
       - "scripts/face_align_test.swift"
       - "MediaSeek/Core/FaceRecoveryPolicy.swift"
       - "scripts/face_recovery_policy_test.swift"
@@ -35,9 +39,10 @@ jobs:
       - name: 编译并运行几何测试
         # 批157:FaceKit.swift 引用 ModelLoadTiming(计算单元开关 + 加载耗时记账),单独编译
         # FaceKit 时必须把它带上,否则「cannot find 'ModelLoadTiming' in scope」
+        # 批183:FaceKit.detect 的默认参数引用 FaceGatePolicy(入库闸门的唯一出处),单独编译也要带上
         run: |
           swiftc -O MediaSeek/Core/FaceKit.swift MediaSeek/Core/FaceRecoveryPolicy.swift \
-            MediaSeek/Core/ModelLoadTiming.swift \
+            MediaSeek/Core/ModelLoadTiming.swift MediaSeek/Core/FaceGatePolicy.swift \
             scripts/face_align_test.swift \
             -o /tmp/facetest -framework CoreML -framework Vision
           /tmp/facetest
@@ -47,3 +52,11 @@ jobs:
           swiftc -O MediaSeek/Core/FaceRecoveryPolicy.swift \
             scripts/face_recovery_policy_test.swift -o /tmp/facepolicytest
           /tmp/facepolicytest
+
+      # 批183(用户 2026-11-30「好的按你主意做」):入库闸门(质量分 0.35→0.25、偏转 45°→60°)与一次性补检的开关。
+      # 依据是用户相册的取证:牌上写有人的照片 69% 一张脸都没存,过了姿态关的脸一半以上被质量分挡掉
+      - name: 编译并运行人脸入库闸门断言(批183)
+        run: |
+          swiftc -O MediaSeek/Core/FaceGatePolicy.swift \
+            scripts/face_gate_policy_test.swift -o /tmp/facegate
+          /tmp/facegate

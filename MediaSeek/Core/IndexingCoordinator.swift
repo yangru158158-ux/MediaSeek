@@ -607,6 +607,23 @@ final class IndexingCoordinator: ObservableObject {
                 }
             }
         }
+        // 批183(用户 2026-11-30「好的按你主意做」):入库闸门放宽(质量分 0.35→0.25、偏转 45°→60°,见 FaceGatePolicy)
+        // 后的一次性补检。取证(3 (43)):牌上写有人的照片 5037 张里 3469 张一张脸都没存,其中过了姿态关的脸
+        // 有一半以上是被质量分挡掉的。做法:把「已记账、库里没脸、牌上有人或带用户标签」的照片清掉 face_done 记账,
+        // 下面 missingFaces 就把它们卷进人脸补全队列(轻量管线,可中断可续;装机估算 3469 张 × ~0.2 秒 ≈ 12 分钟)。
+        // 只在闸门版本变化时做一次(全量重建不做);清掉后仍检测不到脸的会重新记账、不再被卷进来
+        if FaceGatePolicy.backfillDue(
+            doneVersion: UserDefaults.standard.string(forKey: FaceGatePolicy.backfillVersionKey),
+            forceAll: forceAll, hasFaceEmbedder: hasFaceEmbedder) {
+            let cleared = (try? store.resetFaceDoneForFaceless(
+                personWords: Array(QueryUnderstanding.personFamily))) ?? -1
+            if cleared >= 0 {
+                UserDefaults.standard.set(FaceGatePolicy.version, forKey: FaceGatePolicy.backfillVersionKey)
+            }
+            DiagLog.shared.event(
+                "人脸补检[闸门 \(FaceGatePolicy.version)] 清记账 \(max(cleared, 0)) 张(牌上有人或带名字标签、库里没脸)→ 进人脸补全队列"
+                + (cleared < 0 ? ";清记账失败,下次同步重试" : ""))
+        }
         // 人脸补全:已索引但未做过人脸处理的照片(装上人脸模型后的一次性回填)。
         // 走轻量管线(只检测+嵌入,不重跑 SigLIP/OCR/标签),可中断可续;
         // 人脸模型未装时跳过——face_done 不记账,装上后下一轮同步自动开始补
