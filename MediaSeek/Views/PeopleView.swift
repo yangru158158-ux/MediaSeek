@@ -1872,7 +1872,7 @@ struct ClusterDetailView: View {
         Task {
             do {
                 try app.store.deleteUserTag(name, refs: refs)
-                PeopleNaming.removeAnchor(name, of: refs)
+                PeopleNaming.removeAnchor(name: name, of: refs)
                 await MainActor.run {
                     excluding = false
                     selecting = false
