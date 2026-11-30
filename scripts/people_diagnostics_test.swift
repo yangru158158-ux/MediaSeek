@@ -174,8 +174,36 @@ enum PeopleDiagnosticsTest {
                && FileManager.default.fileExists(atPath: tmp.appendingPathComponent("归组取证-补检.tsv").path),
                "补检表单独写")
 
+        // 10. 「人物归组」页的组列表(批185):头一行总数,摘要每 6 个组一行;表 = 表头 + 每组一行(6 列)
+        func groupRow(_ order: Int, _ title: String, _ photos: Int, members: [Int], others: Bool = false) -> PeopleDiagnostics.GroupRow {
+            .init(order: order, title: title, photos: photos, members: members, withOthers: others,
+                  samples: ["ABCDEFGH 2020-06-18", "ZZZZZZZZ ?"])
+        }
+        let page: [PeopleDiagnostics.GroupRow] = [
+            groupRow(1, "程玉婷", 1640, members: [0]), groupRow(2, "杨如", 490, members: [1]),
+            groupRow(3, "程玉婷 与其他人", 14, members: [0], others: true), groupRow(4, "杨如 × 程玉婷", 173, members: [0, 1]),
+            groupRow(5, "未命名#7", 23, members: [7]), groupRow(6, "默默", 34, members: [6]),
+            groupRow(7, "未命名#29", 7, members: [29]), groupRow(8, "不确定人物", 9, members: []),
+        ]
+        let (gLines, gTsv) = PeopleDiagnostics.groupReport(page, named: 8, persons: 27)
+        expect(gLines.count == 3 && gLines[0].contains("人物 27 个、有名字 8 个、页面 8 组"), "组列表:头一行给总数(实际:\(gLines[0]))")
+        expect(gLines[1].contains("#1 程玉婷 1640 张") && gLines[1].contains("#3 程玉婷 与其他人 14 张") && gLines[1].contains("| #6 默默 34 张")
+               && gLines[2].contains("#7 未命名#29 7 张") && gLines[2].contains("#8 不确定人物 9 张"),
+               "组列表:摘要每 6 个组一行,标题与界面一致(未命名带簇号)(实际:\(gLines))")
+        let gRows = gTsv.split(separator: "\n").map(String.init)
+        expect(gRows.count == 9 && gRows[0] == PeopleDiagnostics.groupHeader
+               && gRows[1] == "1\t程玉婷\t1640\t0\t0\tABCDEFGH 2020-06-18 ZZZZZZZZ ?"
+               && gRows[3] == "3\t程玉婷 与其他人\t14\t0\t1\tABCDEFGH 2020-06-18 ZZZZZZZZ ?"
+               && gRows[4].contains("\t0,1\t0\t") && gRows.allSatisfy { $0.components(separatedBy: "\t").count == 6 },
+               "组列表:表头 + 8 行,6 列(序号 / 标题 / 张数 / 成员 / 带其他人 / 样本)(实际:\(gTsv))")
+        let (noneLines, noneTsv) = PeopleDiagnostics.groupReport([], named: 0, persons: 0)
+        expect(noneLines.count == 1 && noneTsv == PeopleDiagnostics.groupHeader + "\n", "组列表:没有组时只有头一行、表只有表头")
+        expect((try? PeopleDiagnostics.writeGroups(gTsv, directory: tmp)) != nil
+               && FileManager.default.fileExists(atPath: tmp.appendingPathComponent("归组取证-组.tsv").path),
+               "组列表单独写成 归组取证-组.tsv")
+
         if failed.isEmpty {
-            print("PASS: 人物归组取证 \(passed) 项断言全部通过(计数 / 落单分档 / 线 / 标签外 / 零脸 / 三张表 / 抽检 / 小工具 / 空库 / 落盘)")
+            print("PASS: 人物归组取证 \(passed) 项断言全部通过(计数 / 落单分档 / 线 / 标签外 / 零脸 / 三张表 / 抽检 / 小工具 / 空库 / 落盘 / 组列表)")
         } else {
             print("FAIL: 人物归组取证 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }

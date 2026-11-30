@@ -211,14 +211,18 @@ enum FaceRecoveryPolicy {
     /// 「程玉婷 × 未命名」332 张混满单人照——镜像双脸各命中一个碎片),
     /// 只要多个簇从用户标签推导出同一个人名,就并回代表簇。
     /// 代表=簇号最小(确定性);返回 碎片簇号 → 代表簇号。
-    static func sameNameMergePlan(clusterNames: [Int: String]) -> [Int: Int] {
+    /// 批185:`owners`(名字 → 用户亲自命名的簇,`PeopleNaming.resolveOwners` 给的)在认领者里时
+    /// 由它当代表——名字的主人不变,别的簇往它那里并;不在(或没传)仍取簇号最小的。
+    static func sameNameMergePlan(clusterNames: [Int: String], owners: [String: Int] = [:]) -> [Int: Int] {
         var byName: [String: [Int]] = [:]
         for (ci, n) in clusterNames where !n.isEmpty {
             byName[n, default: []].append(ci)
         }
         var out: [Int: Int] = [:]
-        for (_, cis) in byName where cis.count > 1 {
-            guard let rep = cis.min() else { continue }
+        for (n, cis) in byName where cis.count > 1 {
+            var rep = cis.min()
+            if let owner = owners[n], cis.contains(owner) { rep = owner }
+            guard let rep else { continue }
             for c in cis where c != rep { out[c] = rep }
         }
         return out

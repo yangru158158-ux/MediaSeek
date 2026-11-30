@@ -74,7 +74,7 @@ if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_gender_gate_test.exe"
 if errorlevel 1 exit /b 1
 
-echo == People grouping diagnostics 28 assertions (batch 182/183, local swiftc) ==
+echo == People grouping diagnostics 33 assertions (batch 182/183/185, local swiftc) ==
 swiftc -O -o "%TEMP%\mediaseek_people_diag_test.exe" scripts\people_diagnostics_test.swift MediaSeek\Core\PeopleDiagnostics.swift MediaSeek\Core\FaceGatePolicy.swift MediaSeek\Core\QueryUnderstanding.swift MediaSeek\Core\LabelZh.swift MediaSeek\Core\LabelZhExtra.swift
 if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_people_diag_test.exe"
@@ -86,7 +86,7 @@ if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_face_gate_test.exe"
 if errorlevel 1 exit /b 1
 
-echo == People naming keep-largest rule 10 assertions (batch 184, local swiftc) ==
+echo == People naming rules 26 assertions (batch 184/185, local swiftc) ==
 swiftc -O -o "%TEMP%\mediaseek_people_naming_test.exe" scripts\people_naming_test.swift MediaSeek\Core\PeopleNaming.swift
 if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_people_naming_test.exe"

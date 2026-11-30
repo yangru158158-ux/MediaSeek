@@ -317,6 +317,23 @@ struct FaceRecoveryPolicyTest {
             FaceRecoveryPolicy.sameNameMergePlan(clusterNames: [:]).isEmpty,
             "空命名表出空计划"
         )
+        // 批185:用户亲自命名的那一簇(锚的主人)当代表——3 (45) 上「汉堡」被 8 张的那组(簇 14)抢走,
+        // 真·汉堡(簇 13,7 张)变成未命名;主人是 13 时 14 往 13 那里并
+        expect(
+            FaceRecoveryPolicy.sameNameMergePlan(clusterNames: [13: "汉堡", 14: "汉堡"], owners: ["汉堡": 14])
+                == [13: 14],
+            "主人是 14:13 往 14 那里并(不传 owners 时是 14 往 13 并)"
+        )
+        expect(
+            FaceRecoveryPolicy.sameNameMergePlan(clusterNames: [13: "汉堡", 14: "汉堡"], owners: ["汉堡": 99])
+                == [14: 13],
+            "主人不在认领者里:退回簇号最小的当代表"
+        )
+        expect(
+            FaceRecoveryPolicy.sameNameMergePlan(clusterNames: [2: "程玉婷", 5: "程玉婷", 9: "程玉婷"], owners: ["程玉婷": 9])
+                == [2: 9, 5: 9],
+            "三个碎片:全部并到主人那里"
+        )
         // —— 同人双脸去重(第二十五批):嵌入一致=同一人,保留认领更强的 ——
         do {
             // 三维单位向量(手算夹角):a-b cos=0.80, a-c cos=0.90, b-c cos=0.72(均同人≥0.48);
@@ -408,7 +425,7 @@ struct FaceRecoveryPolicyTest {
             "种子与分配确定性:同输入两次结果一致(缓存簇 ID 稳定的前提)"
         )
 
-        print("PASS: 同图双脸补认策略的 66 项确定性回归断言全部通过")
+        print("PASS: 同图双脸补认策略的 67 项确定性回归断言全部通过")
     }
 
     private static func vetoes(_ matches: [FaceRecoveryPolicy.Match]) -> Set<Int> {

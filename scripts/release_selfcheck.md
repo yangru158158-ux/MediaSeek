@@ -530,3 +530,23 @@
    最多 14 张照片离开她的组(其中没有一张脸像她),可能多一个未命名组。
    **不改 `deriveNames` 的投票口径**:纯单人照投票虽能挡住「同伴继承主人的名字」,但会让只在合照里出现的人手动命名后重跑被抹掉,
    且水化路径没有脸级成员。**提醒**:.cmd 文件的注释只用 ASCII(中文在 cmd 的 GBK 解码下会把 rem 行拆成乱命令)。
+
+24. **名字归用户亲自命名的组(锚)+ 未命名的脸在合影里算「其他人」+ 截图脸不参与归组 + 归组页组列表取证
+   (批185,改真实归组结果;用户 2026-11-30「你就照你的主意做」)**——起因:3 (45) 装机后用户「小组好多…感觉更乱了」
+   「汉堡 × 某某的小组都没有汉堡」「未命名#29 没找到」;他发来的三张照片说明用法 =「照片里有谁就给照片打谁的名字」
+   (汉堡 = 白人朋友,合影里存下来的脸常是旁边那个人的),按张数裁决(8 > 7)把「汉堡」搬到了抢名字的那组。改法:
+   ① `PeopleNaming` 锚——`applyName` 时 `recordAnchor(name, refs)`(去重排序等距抽 ≤60 张,UserDefaults `peopleNameAnchors`),
+   改名去掉旧名的锚,`clearTags` 清全部;`resolveOwners(names:photoSets:anchors:)`:有锚的名字归与锚重合 ≥ 一半且最多的簇
+   (并列留小号),没锚 / 对不上退回 `keepLargestClaimOnly`;归组完成(路由之前,分母 nameScope)与快照水化同规;
+   `FaceRecoveryPolicy.sameNameMergePlan(clusterNames:owners:)` 主人当代表。
+   ② 路由:起名提到路由之前(`named`);照片里有有名字的人物时,未命名人物的脸(库存 / 补认)不进 key,
+   `withUnnamed` → 「某某 与其他人」;没有有名字的人物时照旧;提示文案同步。
+   ③ `allFaceVectors()` 之后滤掉牌(Vision 标签)含 `screenshot` 的照片的脸(脸不删),diag「人物归组: 牌上是截图的照片里的脸 N 张(M 张照片)不参与归组」。
+   ④ 界面 `personDisplay` / `displayName` 未命名带簇号「未命名#29」(与取证表一致;不足 10 张的组默认折叠——找不到先展开);
+   `PeopleDiagnostics.groupReport` 把归组页的组(显示顺序、标题、张数、成员、最新 3 张 + 最旧 3 张的 ref 与日期)
+   写成 归组取证-组.tsv + diag「归组取证[组]」;盐 a24 → a25。
+   测试:`people_naming_test` 26 项、`people_diagnostics_test` 33 项、`face_recovery_policy_test`(macOS)加 3 项主人当代表。
+   **现有 8 个名字是在这版之前命名的,没有锚**——用户把对的组重新命名一次才记上锚。
+   装机判据:diag「人物归组: 牌上是截图…」(3 (45) 里 #26 / #31 那两堆网页脸应消失)、「归组取证[组]」行与 归组取证-组.tsv(对屏幕);
+   程玉婷与未命名同伴的合影并进一个「程玉婷 与其他人」;「汉堡」在他重新命名前仍在 8 张那组。
+   **提醒**:PeopleView 的路由依赖 `names`,起名必须在路由之前;.cmd 注释只用 ASCII。

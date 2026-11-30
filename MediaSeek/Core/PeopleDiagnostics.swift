@@ -404,6 +404,48 @@ enum PeopleDiagnostics {
         try tsv.write(to: dir.appendingPathComponent("归组取证-补检.tsv"), atomically: true, encoding: .utf8)
     }
 
+    // MARK: - 「人物归组」页实际显示的组(批185)
+
+    /// 页面上的一个组(按照片数排好的显示顺序):标题与界面一致,未命名的人物带簇号(未命名#29),
+    /// 另给头尾各几张照片的 ref 与拍摄日期——那一页太长截不了图,对着这张表就能知道屏幕上是什么
+    struct GroupRow {
+        var order: Int
+        var title: String
+        var photos: Int
+        var members: [Int]
+        var withOthers: Bool
+        var samples: [String]
+    }
+
+    static let groupHeader = ["order", "title", "photos", "members", "withOthers", "samples"].joined(separator: "\t")
+
+    /// 摘要行每 6 个组一行(整页几十个组,一行放不下)
+    static func groupReport(_ rows: [GroupRow], named: Int, persons: Int) -> (lines: [String], tsv: String) {
+        var lines: [String] = []
+        let head = "归组取证[组] 人物 \(persons) 个、有名字 \(named) 个、页面 \(rows.count) 组(不足 10 张的默认折叠)"
+        lines.append(head)
+        var chunk: [String] = []
+        for r in rows {
+            chunk.append("#\(r.order) \(r.title) \(r.photos) 张")
+            if chunk.count == 6 {
+                lines.append("归组取证[组] " + chunk.joined(separator: " | "))
+                chunk = []
+            }
+        }
+        if !chunk.isEmpty { lines.append("归组取证[组] " + chunk.joined(separator: " | ")) }
+        var tsv = groupHeader + "\n"
+        for r in rows {
+            tsv += [String(r.order), r.title, String(r.photos), r.members.map(String.init).joined(separator: ","),
+                    r.withOthers ? "1" : "0", r.samples.joined(separator: " ")].joined(separator: "\t") + "\n"
+        }
+        return (lines, tsv)
+    }
+
+    static func writeGroups(_ tsv: String, directory: URL? = nil) throws {
+        let dir = directory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try tsv.write(to: dir.appendingPathComponent("归组取证-组.tsv"), atomically: true, encoding: .utf8)
+    }
+
     // MARK: - 小工具
 
     static func ref8(_ ref: String) -> String { String(ref.prefix(8)) }
