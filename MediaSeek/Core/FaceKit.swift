@@ -201,9 +201,8 @@ enum FaceKit {
         // landmarks-only 幻觉脸闸门(第二十五批):rect(数人头检测器)没看见、
         // 只有关键点检测器单独"看见"的脸,大多是树皮/纹理/图案上的幻觉拟合
         // ——实测程玉婷单人+树被并出第二张脸(rect 1/关键点 2)、以 0.60 强认
-        // 到未命名簇,单人照进「程玉婷×未命名」。这类脸过一遍入库同款质量
-        // 闸门(≥0.35;无质量值保守放行,与 detect 同规)。rect-only 与双通道
-        // 脸保持无闸门(168 起的糊脸同伴救援路径,一步不让)
+        // 到未命名簇,单人照进「程玉婷×未命名」。这类脸过一道质量闸门(数值见 FaceGatePolicy.landmarkOnlyMinQuality,
+        // 故意比入库线严;无质量值保守放行)。rect-only 与双通道脸保持无闸门(168 起的糊脸同伴救援路径,一步不让)
         func rectSaw(_ f: VNFaceObservation) -> Bool {
             rect.contains { iou($0.boundingBox, f.boundingBox) > 0.5 }
         }
@@ -221,7 +220,7 @@ enum FaceKit {
                 for f in lmOnly {
                     // 没匹配到质量值:不拦(保守放行,与 detect 一致)
                     if let so = scored.first(where: { sameBox($0.boundingBox, f.boundingBox) }),
-                       let v = so.faceCaptureQuality as? Float, v < 0.35 { continue }
+                       let v = so.faceCaptureQuality as? Float, v < FaceGatePolicy.landmarkOnlyMinQuality { continue }
                     kept.append(f)
                 }
             } else {

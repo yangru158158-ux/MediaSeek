@@ -96,13 +96,47 @@ enum PeopleNaming {
         return out
     }
 
-    /// 从锚表里去掉这个名字下**属于这一组**的锚(与该组照片重合的那些;纯函数);别的组的不动
+    /// 从锚表里去掉这个名字下**属于这一组**的锚(纯函数);别的组的不动。
+    /// 批193:归属按这一组的**完整照片集合**比对(`refs` 传这一组自己的全部照片,即 nameScope),不抽样:
+    /// 以前拿 60 个样本去比,大组(上千张)里夹着的小组锚(只有几张)一张都碰不到、删不掉。
+    /// 改名时小组那份锚留在旧名字下,新名字下又只有大组自己的样本、小组盖不住——
+    /// 下一轮归组小组裂出来,谁也不是新名字的主人,名字丢了、变回「未命名」。
+    /// (改名本身走 `renamed` / `renameAnchor`:属于这一组的锚整份**搬**到新名字下,不是删掉。)
     static func removed(_ anchors: [String: [[String]]], name: String, of refs: [String]) -> [String: [[String]]] {
         guard var list = anchors[name], !list.isEmpty, !refs.isEmpty else { return anchors }
-        let mine = Set(sampleAnchor(refs))
+        let mine = Set(refs)
         list.removeAll { overlap(of: mine, in: $0) * 2 >= $0.count }
         var out = anchors
         if list.isEmpty { out.removeValue(forKey: name) } else { out[name] = list }
+        return out
+    }
+
+    /// 改名(批193):用户把照片集合为 `refs` 的组从 `old` 改名为 `new`(纯函数)。
+    /// 以前是「给新名字记一份这一组的样本」+「`removed(旧名字)`」两步。大组并进来过小组 F(F 的锚只有 8 张)时:
+    /// 旧名字下 F 那份锚删不干净(见 `removed`),新名字下又只有大组自己的样本、F 盖不住——
+    /// 下一轮 F 裂出来名字就丢了。所以归属改按**完整照片集合**判断,属于这一组的锚整份搬过去:
+    /// - 新名字下记 / 替换这一组的样本(`upserted`);
+    /// - `old` 下属于这一组的锚(这一组盖住那份锚的一半以上)搬到 `new` 下;`old` 下去光了就把键删掉,
+    ///   不属于这一组的锚原地不动;
+    /// - 搬过去时 `new` 下已经有一份与它重合「较小那份的一半以上」的锚 → 不重复加;
+    /// - `old == new`、`old` 为空(没有离开任何名字)时只做 upsert;`new` 为空或 `refs` 为空时什么都不动。
+    /// 只按键取值、不遍历字典:结果与字典遍历顺序无关。
+    static func renamed(_ anchors: [String: [[String]]], from old: String, to new: String, refs: [String]) -> [String: [[String]]] {
+        var out = upserted(anchors, name: new, refs: refs)
+        guard !new.isEmpty, !old.isEmpty, old != new, !refs.isEmpty,
+              let list = anchors[old], !list.isEmpty else { return out }
+        let mine = Set(refs)
+        func belongs(_ a: [String]) -> Bool { overlap(of: mine, in: a) * 2 >= a.count }
+        // 两份锚算同一组:重合部分盖住**较小那份**的一半以上
+        func same(_ x: [String], _ y: [String]) -> Bool { overlap(of: Set(x), in: y) * 2 >= min(x.count, y.count) }
+        let moving = list.filter(belongs)
+        let staying = list.filter { !belongs($0) }
+        if staying.isEmpty { out.removeValue(forKey: old) } else { out[old] = staying }
+        var carried = out[new] ?? []
+        for a in moving where !carried.contains(where: { same(a, $0) }) {
+            carried.append(a)
+        }
+        out[new] = carried
         return out
     }
 
@@ -120,6 +154,32 @@ enum PeopleNaming {
         if let data = encodeAnchors(after) {
             defaults.set(data, forKey: anchorsKey)
         }
+    }
+
+    /// 改名(用户把照片集合为 `refs` 的组从 `old` 改名为 `new`):锚按 `renamed` 搬(读 → 应用 → 存)。
+    /// 只管锚;旧名字下的残留标签由调用方用 `residualTagRefs` 算出来再删。
+    static func renameAnchor(from old: String, to new: String, refs: [String], defaults: UserDefaults = .standard) {
+        let before = loadAnchors(defaults)
+        let after = renamed(before, from: old, to: new, refs: refs)
+        guard after != before else { return }
+        if let data = encodeAnchors(after) {
+            defaults.set(data, forKey: anchorsKey)
+        }
+    }
+
+    /// 改名离开某个名字时，哪些照片上的这个名字标签是残留、该删（批193）。
+    /// 背景：某个组只是带着以前归组后自动补的名字标签（「汉堡」那 8 张），并不是用户亲自起的；原主人改名走后，
+    /// 它成了这个名字唯一的认领者，旧名字就跳回了错的组。所以在改名那一刻把残留清掉：
+    /// 带着这个名字标签、却不属于「改名之后仍然顶着这个名字的组」（keepers 的照片集合）的照片，就是残留。
+    /// 返回按照片编号排序、去重的列表。
+    /// `tag` 为空 → 空。`keepers` 取并集后为空(改名之后没有哪一组还顶着这个名字)→ `taggedRefs` 全部算残留,
+    /// 原主人自己照片上还没删掉的标签也算。所以调用方必须把**仍然顶着这个名字的组**都放进 `keepers`,
+    /// 漏传会把它们照片上的标签当残留删掉。这里只算该删哪些、不动存储,删除由调用方做。
+    static func residualTagRefs(tag: String, taggedRefs: [String], keepers: [Set<String>]) -> [String] {
+        guard !tag.isEmpty else { return [] }
+        var kept = Set<String>()
+        for keeper in keepers { kept.formUnion(keeper) }
+        return Array(Set(taggedRefs).subtracting(kept)).sorted()
     }
 
     static func clearAnchors(_ defaults: UserDefaults = .standard) {
@@ -154,8 +214,9 @@ enum PeopleNaming {
     /// 这里把锚提前:簇盖住某个名字的锚一半以上(与 `owns` 同一定义)、**且簇里至少有一张照片带着这个名字的标签**
     ///(用户命名时一定写过标签)= 用户亲自给这个簇起过这个名字,直接算这个名字的认领者;票选是别的名字时也以锚为准
     ///(照片上的名字标签多半是归组后自动补的,锚 + 标签同时成立才是用户亲手写的)。
-    /// 「至少一票」是为了挡住旧锚:给合并后的组改名时,旧标签从所有照片上删掉了,可小组那份旧锚可能删不干净
-    ///(`removed` 按 60 个样本比对)——没有标签的旧锚不再作数,免得改名后小组带着旧名字又冒出来。
+    /// 「至少一票」是为了挡住旧锚:给合并后的组改名时,旧标签从所有照片上删掉了,可小组那份旧锚可能还在
+    ///(以前 `removed` 按 60 个样本比对,大组里夹着的小锚删不掉;现在 `removed` / `renamed` 按完整照片集合比对,
+    /// 新产生的旧锚删得干净,但此前已经存在锚表里的删不干净)——没有标签的旧锚不再作数,免得改名后小组带着旧名字又冒出来。
     /// 一个簇同时盖住两个不同名字的锚(都带标签)时不裁决(照票选),记在 `conflicts` 里给 diag 用。
     static func withAnchoredNames(_ names: [Int: String], photoSets: [Int: Set<String>],
                                   tags: [String: [String]], anchors: [String: [[String]]]) -> AnchorNaming {

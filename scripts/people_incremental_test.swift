@@ -83,8 +83,16 @@ enum PeopleIncrementalTest {
         let ordered = PeopleIncremental.reusable(cached: ["z": [99], "a": [99]], storedOf: [:], plan: gone)
         expect(ordered.recompute == ["a", "z"], "重算列表按照片排序")
 
+        // ---- 批193:旧快照还能不能用(算法与模型相同就行,脸数据 / 排除数变了由增量归组刷新) ----
+        expect(PeopleIncremental.sameAlgorithm(snapshotVer: "a26-m123", saltModel: "a26-m123"), "旧快照:版本串就是算法 + 模型 → 能用")
+        expect(PeopleIncremental.sameAlgorithm(snapshotVer: "a26-m123-f2894.77-b16.9", saltModel: "a26-m123"), "旧快照:脸数据 / 排除数变了 → 还能用")
+        expect(!PeopleIncremental.sameAlgorithm(snapshotVer: "a25-m123-f2894.77-b16.9", saltModel: "a26-m123"), "旧快照:算法盐换了 → 不能用")
+        expect(!PeopleIncremental.sameAlgorithm(snapshotVer: "a26-m1234-f2894.77", saltModel: "a26-m123"), "旧快照:模型大小只差一个字符也不算(a26-m123 不是 a26-m1234 的前缀段)")
+        expect(!PeopleIncremental.sameAlgorithm(snapshotVer: nil, saltModel: "a26-m123")
+               && !PeopleIncremental.sameAlgorithm(snapshotVer: "a26-m123", saltModel: ""), "旧快照:没有快照 / 没给算法串 → 不能用")
+
         if failed.isEmpty {
-            print("PASS: 增量归组 \(passed) 项断言全部通过(第一次运行 / 没变全复用 / 两组同名合并 / 并进大簇 / 移出照片 / 簇号挪位 / 拆分 / 对不上 / 排序)")
+            print("PASS: 增量归组 \(passed) 项断言全部通过(第一次运行 / 没变全复用 / 两组同名合并 / 并进大簇 / 移出照片 / 簇号挪位 / 拆分 / 对不上 / 排序 / 旧快照能不能用)")
         } else {
             print("FAIL: 增量归组 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }

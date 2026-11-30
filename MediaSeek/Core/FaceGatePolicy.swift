@@ -17,6 +17,10 @@ enum FaceGatePolicy {
     static let minFacePx = 64
     static let minQuality: Float = 0.25
     static let maxYawDeg: Double = 60
+    /// 归组补认时「只有关键点检测器看见、数人头检测器没看见」的脸要过的质量线(批193 把它从 FaceKit.detectUnion 里
+    /// 写死的 0.35 挪到这里)。这类脸大多是树皮 / 纹理上的幻觉拟合(第二十五批),所以**故意比入库线 `minQuality` 严**——
+    /// 批183 放宽入库线时这里不跟着放;那边注释里原先写的「与 detect 同规」不再成立,以后要看这条线来这里
+    static let landmarkOnlyMinQuality: Float = 0.35
 
     /// 闸门版本:上面的值一改就改它。库里记着「已按哪个版本补检过」(UserDefaults 的 backfillVersionKey),
     /// 不等于当前版本 → 下一次同步先把被旧闸门挡掉的照片清掉 face_done 记账、卷回人脸补全队列(一次性)

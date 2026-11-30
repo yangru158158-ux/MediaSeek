@@ -6,6 +6,9 @@ import Foundation
 //   没有锚的同名认领者(自动补的 / 旧标签)只留照片多的。用户 2026-11-30 在 3 (46) 上:
 //   给两组都起「刚出生的球球」(第二个命名把第一个顶掉了)、把 8 张那组改名「程玉婷」(锚没生效)。
 // 数字取自取证:程玉婷主体 1640 张、真·汉堡 7 张、顶着「汉堡」的 8 张那组、刚出生的球球 13 / 15 张。
+// 批193:去锚 / 改名搬锚按**完整照片集合**比对(以前按 60 个样本,大组里夹着的小锚碰不到 → 改名后小组名字丢了);
+//   改名离开某个名字时顺手清残留标签(`residualTagRefs`:带着这个名字标签、却不属于改名后仍顶着这个名字的组)——
+//   「汉堡」事故的换路复发:原主人改名走后,只是带着自动补的标签的那组成了唯一认领者,旧名字跳回错的组。
 
 @main
 enum PeopleNamingTest {
@@ -154,8 +157,91 @@ enum PeopleNamingTest {
         let noAnchors = PeopleNaming.withAnchoredNames([0: "程玉婷"], photoSets: [0: bigSet, 3: Set<String>()], tags: tags14, anchors: [:])
         expect(noAnchors.names == [0: "程玉婷"] && noAnchors.applied.isEmpty, "按锚认定:没有锚时原样返回")
 
+        // ---- 批193:去锚 / 改名搬锚:按完整照片集合比对 ----
+        // 以前按 60 个样本比对:大组(上千张)里夹着的小组锚(几张)一张都碰不到 → 改名时旧名字下删不干净,
+        // 新名字下又只有大组自己的样本、小组盖不住 → 下一轮小组裂出来,名字丢了
+        let bigSample = PeopleNaming.sampleAnchor(big)
+        let buried = ["L0001", "L0002", "L0003"]          // 夹在 1000 张大组里的 3 张小锚
+        let stranger = ["Q1", "Q2", "Q3", "Q4"]           // 别的组的锚,与大组无关
+        expect(buried.allSatisfy { Set(big).contains($0) } && PeopleNaming.overlap(of: Set(bigSample), in: buried) == 0,
+               "去锚(完整集合):这 3 张确实在大组里、又一张都不在 60 个样本里(按样本比对碰不到)")
+        let buriedTable = ["甲": [buried, stranger], "乙": [["Q1", "Q2"]]]
+        expect(PeopleNaming.removed(buriedTable, name: "甲", of: big) == ["甲": [stranger], "乙": [["Q1", "Q2"]]],
+               "去锚(完整集合):拿整个大组去比对,夹着的 3 张小锚被去掉;不属于这个组的锚、别的名字不动")
+        expect(PeopleNaming.removed(["甲": [bigSample, buried], "乙": [["Q1", "Q2"]]], name: "甲", of: big) == ["乙": [["Q1", "Q2"]]],
+               "去锚(完整集合):这个名字下属于这个组的锚(大组自己的样本 + 夹着的小锚)都去光了 → 键也去掉")
+        expect(PeopleNaming.removed(buriedTable, name: "甲", of: buried) == ["甲": [stranger], "乙": [["Q1", "Q2"]]]
+               && PeopleNaming.removed(buriedTable, name: "乙", of: big) == buriedTable,
+               "去锚(完整集合):拿小组自己的 3 张去比对只去掉小组那份;别的名字下没有属于这个组的锚 → 不动")
+
+        // 改名:小组 F(8 张)被用户起「甲」后并进 1000 张的大组;之后用户把合并后的大组改名「乙」
+        let groupF = (1...8).map { "F\($0)" }
+        let merged = big + groupF                                  // 合并后的大组(含 F 的 8 张)
+        let otherOwner = (1...5).map { "O\($0)" }                   // 别的组在「甲」下的锚,与这个组无关
+        let beforeRename = ["甲": [PeopleNaming.sampleAnchor(merged), groupF, otherOwner]]
+        let afterRename = PeopleNaming.renamed(beforeRename, from: "甲", to: "乙", refs: merged)
+        expect(afterRename == ["乙": [PeopleNaming.sampleAnchor(merged), groupF], "甲": [otherOwner]],
+               "改名搬锚:大组样本与 F 的 8 张都搬到新名字下,旧名字下只剩别人的锚")
+        let splitAgain = PeopleNaming.resolveNames(names: [1: "乙", 2: "乙"], photoSets: [1: Set(merged), 2: Set(groupF)], anchors: afterRename)
+        expect(splitAgain.kept == [1: "乙", 2: "乙"] && splitAgain.dropped.isEmpty && splitAgain.keepers == ["乙": [1, 2]] && splitAgain.reps == ["乙": 1],
+               "改名搬锚:下一轮 F 重新裂出来仍是新名字的主人,名字不丢、照旧整簇合并")
+        // 对照:锚不搬过去的话(F 那份留在旧名字下),裂出来的 F 盖不住新名字的锚 → 被去掉名字
+        let oldShape = PeopleNaming.resolveNames(names: [1: "乙", 2: "乙"], photoSets: [1: Set(merged), 2: Set(groupF)],
+                                                 anchors: ["乙": [PeopleNaming.sampleAnchor(merged)], "甲": [groupF]])
+        expect(oldShape.kept == [1: "乙"] && oldShape.dropped.map(\.cluster) == [2],
+               "改名搬锚(对照):F 的锚不搬过去的话,裂出来的 F 被改回未命名")
+        let table1: [String: [[String]]] = ["甲": [PeopleNaming.sampleAnchor(merged), groupF, otherOwner], "乙": [["Q1", "Q2"]], "丁": []]
+        var table2: [String: [[String]]] = [:]
+        table2["丁"] = []
+        table2["乙"] = [["Q1", "Q2"]]
+        table2["甲"] = [PeopleNaming.sampleAnchor(merged), groupF, otherOwner]
+        let moved1 = PeopleNaming.renamed(table1, from: "甲", to: "乙", refs: merged)
+        let moved2 = PeopleNaming.renamed(table2, from: "甲", to: "乙", refs: merged.reversed())
+        expect(moved1 == moved2 && moved1 == ["乙": [["Q1", "Q2"], PeopleNaming.sampleAnchor(merged), groupF], "甲": [otherOwner], "丁": []],
+               "改名搬锚:两种字典构造顺序、照片倒着传,结果相同;别的名字下的锚原地不动")
+        expect(PeopleNaming.renamed(["甲": [PeopleNaming.sampleAnchor(merged), groupF], "乙": [groupF]], from: "甲", to: "乙", refs: merged)
+               == ["乙": [groupF, PeopleNaming.sampleAnchor(merged)]],
+               "改名搬锚:新名字下已有与搬来的锚重合的那份(F)→ 不重复加;与刚记的样本相同的那份 → 也不重复")
+        expect(PeopleNaming.renamed(beforeRename, from: "甲", to: "甲", refs: merged + ["NEW1"]) == PeopleNaming.upserted(beforeRename, name: "甲", refs: merged + ["NEW1"])
+               && PeopleNaming.renamed(beforeRename, from: "", to: "乙", refs: groupF) == PeopleNaming.upserted(beforeRename, name: "乙", refs: groupF),
+               "改名搬锚:新旧名字相同 / 旧名字为空 → 只 upsert,旧名字下的锚一份不少")
+        expect(PeopleNaming.renamed(beforeRename, from: "甲", to: "", refs: merged) == beforeRename
+               && PeopleNaming.renamed(beforeRename, from: "甲", to: "乙", refs: []) == beforeRename,
+               "改名搬锚:新名字为空 / 照片为空 → 什么都不动")
+
+        // renameAnchor 是薄封装(读 → renamed → 存,断言不碰 UserDefaults):它调用的纯函数就是上面这些
+        // 旧名字下只有小组那一份锚(没有大组样本):新名字下 = 刚记的大组样本 + 小组那份
+        expect(PeopleNaming.renamed(["甲": [groupF]], from: "甲", to: "乙", refs: merged) == ["乙": [PeopleNaming.sampleAnchor(merged), groupF]],
+               "改名搬锚:旧名字下只有 F 那份锚 → 新名字下是刚记的样本 + F 那份")
+
+        // ---- 批193:改名清残留标签(「汉堡」事故的换路复发) ----
+        // X(real 7 张)是用户亲自命名的「汉堡」,Y(other 8 张)只是带着归组后自动补的「汉堡」标签;
+        // 用户把 X 改名「汉堡哥」后 Y 成了「汉堡」唯一的认领者——「只有一个认领者的名字原样保留」,旧名字跳回了错的组。
+        // 现在在改名那一刻把残留清掉:带着这个名字标签、却不属于改名之后仍顶着这个名字的组(keepers)的照片;不留任何登记
+        expect(PeopleNaming.residualTagRefs(tag: "汉堡", taggedRefs: ["a", "b", "c", "d"], keepers: [["a", "b"]]) == ["c", "d"],
+               "残留标签:不在任何 keeper(仍顶着这个名字的组)里的照片是残留")
+        expect(PeopleNaming.residualTagRefs(tag: "汉堡", taggedRefs: ["a", "b", "c"], keepers: [["x"], ["b"]]) == ["a", "c"],
+               "残留标签:在某个 keeper 里(哪怕是第二个集合)的不算")
+        expect(PeopleNaming.residualTagRefs(tag: "汉堡", taggedRefs: ["b", "a", "c"], keepers: []) == ["a", "b", "c"],
+               "残留标签:keepers 为空(改名后没有哪组还顶着这个名字)→ 全部算残留")
+        expect(PeopleNaming.residualTagRefs(tag: "汉堡", taggedRefs: ["b", "a", "b", "a"], keepers: []) == ["a", "b"],
+               "残留标签:taggedRefs 有重复 → 去重")
+        expect(PeopleNaming.residualTagRefs(tag: "汉堡", taggedRefs: ["d", "b", "c", "a"], keepers: [["b"]]) == ["a", "c", "d"],
+               "残留标签:结果按照片编号升序")
+        expect(PeopleNaming.residualTagRefs(tag: "", taggedRefs: ["a"], keepers: []).isEmpty, "残留标签:tag 为空 → 空")
+        expect(PeopleNaming.residualTagRefs(tag: "汉堡", taggedRefs: [], keepers: []).isEmpty, "残留标签:taggedRefs 为空 → 空")
+        // 串起来(只断言函数口径):X 改名「汉堡哥」→ 锚搬到新名字下。改名之后没有哪一组还顶着「汉堡」,keepers 为空
+        // → 此刻还带着「汉堡」标签的照片(X 自己 7 张 + Y 8 张)全算残留,连原主人自己照片上的也算。
+        // 所以调用方必须把**仍然顶着这个名字的组**当 keepers 传进来;漏传就会把它们照片上的标签当残留删掉
+        let xAnchors = PeopleNaming.renamed(["汉堡": [real]], from: "汉堡", to: "汉堡哥", refs: real)
+        expect(xAnchors == ["汉堡哥": [real]]
+               && PeopleNaming.residualTagRefs(tag: "汉堡", taggedRefs: real + other, keepers: []) == (real + other).sorted(),
+               "汉堡换路:X 改名「汉堡哥」后锚搬走;keepers 为空时残留 = 还带着「汉堡」标签的全部照片(含原主人 X 自己的)")
+        expect(PeopleNaming.residualTagRefs(tag: "汉堡", taggedRefs: real + other, keepers: [Set(real)]) == other.sorted(),
+               "汉堡换路:把仍顶着「汉堡」的组(这里拿 X 的照片示意)当 keepers 传进来 → 它照片上的标签不算残留")
+
         if failed.isEmpty {
-            print("PASS: 人物起名收尾 \(passed) 项断言全部通过(兜底 / 锚的样本编解码 / 记锚去锚 / 主人保留 / 旧认领者 3 倍 / 两组同名合并 / 打平 / 单个 / 对不上 / 与顺序无关 / 用户亲自命名的不看票数)")
+            print("PASS: 人物起名收尾 \(passed) 项断言全部通过(兜底 / 锚的样本编解码 / 记锚去锚 / 主人保留 / 旧认领者 3 倍 / 两组同名合并 / 打平 / 单个 / 对不上 / 与顺序无关 / 用户亲自命名的不看票数 / 去锚按完整集合 / 改名搬锚 / 改名清残留标签)")
         } else {
             print("FAIL: 人物起名收尾 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }

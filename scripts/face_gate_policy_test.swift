@@ -32,6 +32,9 @@ enum FaceGatePolicyTest {
                "全量重建不做(本来就全部重做)")
         expect(!FaceGatePolicy.backfillDue(doneVersion: nil, forceAll: false, hasFaceEmbedder: false),
                "没装人脸模型不做(装上后下一轮同步再补)")
+        // 批193:补认时「只有关键点检测器看见」的脸另有质量线,故意比入库线严(幻觉脸多),不跟着入库线放宽
+        expect(FaceGatePolicy.landmarkOnlyMinQuality == 0.35 && FaceGatePolicy.landmarkOnlyMinQuality > FaceGatePolicy.minQuality,
+               "补认的关键点单路质量线单独一条,比入库线严")
 
         if failed.isEmpty {
             print("PASS: 人脸入库闸门 \(passed) 项断言全部通过(三道闸门新值 / 版本串 / 一次性补检开关的四个条件)")

@@ -623,6 +623,12 @@ final class IndexingCoordinator: ObservableObject {
             DiagLog.shared.event(
                 "人脸补检[闸门 \(FaceGatePolicy.version)] 清记账 \(max(cleared, 0)) 张(牌上有人或带名字标签、库里没脸)→ 进人脸补全队列"
                 + (cleared < 0 ? ";清记账失败,下次同步重试" : ""))
+        } else if forceAll, hasFaceEmbedder,
+                  UserDefaults.standard.string(forKey: FaceGatePolicy.backfillVersionKey) != FaceGatePolicy.version {
+            // 批193:全量重建本来就给每张照片重新检脸(富集管线无条件走 embedFaces),补检没必要再做——
+            // 记上版本,免得重建完的第一次增量同步又把两千多张没脸的照片清记账重检一遍(约 1 分半)
+            UserDefaults.standard.set(FaceGatePolicy.version, forKey: FaceGatePolicy.backfillVersionKey)
+            DiagLog.shared.event("人脸补检[闸门 \(FaceGatePolicy.version)] 全量重建会给全部照片重新检脸,记上补检版本")
         }
         // 人脸补全:已索引但未做过人脸处理的照片(装上人脸模型后的一次性回填)。
         // 走轻量管线(只检测+嵌入,不重跑 SigLIP/OCR/标签),可中断可续;

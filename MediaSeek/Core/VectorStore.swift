@@ -132,6 +132,9 @@ final class VectorStore {
         // 166 起缓存带逐脸匹配明细(如「共2脸: c3@0.65>c7@0.21S | c3@0.35>c7@0.20V」),
         // 单人组详情页长按照片可读——合影漏进单人组的每张照片都能给出裁决依据
         try? exec("ALTER TABLE recover_cache ADD COLUMN detail TEXT NOT NULL DEFAULT ''")
+        // 批193:缓存行记「出自哪一轮归组」(旧表补列,旧行为空串):只有上一轮**做完的**那一轮写的行才能接着用——
+        // 中途被掐死的那一轮写的行,簇号是那一轮的,和做完的快照的簇对不上;空串对应批193 之前存的旧快照
+        try? exec("ALTER TABLE recover_cache ADD COLUMN run TEXT NOT NULL DEFAULT ''")
         try exec("""
         CREATE TABLE IF NOT EXISTS items(
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -928,6 +931,20 @@ final class VectorStore {
         sqlite3_step(stmt)
     } }
 
+    /// 带着某个标签(名字整词相同)的照片编号(批193:给人物改名时,找别的组照片上残留的旧名字标签)。
+    /// 照片以外的行(视频帧等)不会挂用户标签,这里不另加 kind 以外的条件
+    func refKeysWithUserTag(_ tag: String) throws -> [String] { try serialized {
+        guard let db, !tag.isEmpty else { return [] }
+        let stmt = try prepare("SELECT DISTINCT ref_key FROM items WHERE kind = 'userTag' AND title = ?")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, tag, -1, Self.transient)
+        var out: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let c = sqlite3_column_text(stmt, 0) { out.append(String(cString: c)) }
+        }
+        return out
+    } }
+
     /// 批量删除一组照片上的某个标签(人物重命名=覆盖:先删旧名再写新名,
     /// 否则一个人身上累积两个名字、搜谁都命中,155 用户点名要求覆盖语义)
     func deleteUserTag(_ tag: String, refs: [String]) throws { try serialized {
@@ -1604,14 +1621,23 @@ final class VectorStore {
 
     /// 合影补认进度缓存:照片 → (认出的人物簇集合, 未识别主角级脸数, 归类理由,
     /// 理由附注)。被系统杀掉后重跑,已补认的照片直接命中缓存跳过(2048px 复检是
-    /// 归组十来分钟里的大头),缓存按指纹版本隔离,人脸数据/算法版本一变自动过期
-    func loadRecoverCache(ver: String) -> [String: (matched: Set<Int>, unexplained: Int, reason: Int, note: Int, detail: String)] { try serialized {
+    /// 归组十来分钟里的大头),缓存按版本隔离,算法 / 模型一变自动过期。
+    /// 批193:`ver` 只含算法与模型(不再带人脸数据——哪些照片重算由 PeopleIncremental 按簇的稳定性决定);
+    /// `run` = 上一轮做完的归组的编号,只有那一轮写的行能接着用,别的版本 / 别的轮次的行在这里一并清掉。
+    /// sim_recover_cache_test.py 与这段 SQL 同构
+    func loadRecoverCache(ver: String, run: String = "") -> [String: (matched: Set<Int>, unexplained: Int, reason: Int, note: Int, detail: String)] { try serialized {
         var out: [String: (matched: Set<Int>, unexplained: Int, reason: Int, note: Int, detail: String)] = [:]
-        try? exec("DELETE FROM recover_cache WHERE ver != '\(ver)'")
-        guard let db, let stmt = try? prepare("SELECT ref_key, matched, unexplained, reason, note, detail FROM recover_cache WHERE ver = ?")
+        if let old = try? prepare("DELETE FROM recover_cache WHERE ver != ? OR run != ?") {
+            sqlite3_bind_text(old, 1, ver, -1, Self.transient)
+            sqlite3_bind_text(old, 2, run, -1, Self.transient)
+            sqlite3_step(old)
+            sqlite3_finalize(old)
+        }
+        guard let db, let stmt = try? prepare("SELECT ref_key, matched, unexplained, reason, note, detail FROM recover_cache WHERE ver = ? AND run = ?")
         else { return out }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, ver, -1, Self.transient)
+        sqlite3_bind_text(stmt, 2, run, -1, Self.transient)
         while sqlite3_step(stmt) == SQLITE_ROW {
             if let rk = sqlite3_column_text(stmt, 0) {
                 let matchedStr = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
@@ -1625,26 +1651,12 @@ final class VectorStore {
         return out
     } }
 
-    /// 把旧版本的补认缓存改挂到新版本上(批188 / 189):批186 的缓存版本 = 指纹 + "-t" + 标签摘要,而摘要是在
-    /// 那一轮归组**开始**时算的,归组结束时自动补了名字标签,摘要就变了——按当前摘要去找整串必然对不上
-    ///(3 (49) 升级后第一次归组因此全量)。改用 LIKE 模式按「人脸数据 + 模型 + 算法」那段找:
-    ///`<数据版本>-b%-t%`,排除数 / 标签不同没关系,哪些照片要重算由 PeopleIncremental 决定。
-    /// 返回改挂的行数(0 = 没有可改挂的:那就老老实实全量)
-    func renameRecoverCache(matching pattern: String, to newVer: String) -> Int { try serialized {
-        guard let db, !pattern.isEmpty, pattern != newVer,
-              let stmt = try? prepare("UPDATE recover_cache SET ver = ? WHERE ver LIKE ?") else { return 0 }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, newVer, -1, Self.transient)
-        sqlite3_bind_text(stmt, 2, pattern, -1, Self.transient)
-        guard sqlite3_step(stmt) == SQLITE_DONE else { return 0 }
-        return Int(sqlite3_changes(db))
-    } }
 
-    /// 批量写入补认缓存(扫描中每攒 N 张落一次盘,进程被杀也只丢尾部)
-    func saveRecoverCache(_ rows: [(ref: String, matched: Set<Int>, unexplained: Int, reason: Int, note: Int, detail: String)], ver: String) { try serialized {
+    /// 批量写入补认缓存(扫描中每攒 N 张落一次盘,进程被杀也只丢尾部);`run` = 这一轮归组的编号(批193)
+    func saveRecoverCache(_ rows: [(ref: String, matched: Set<Int>, unexplained: Int, reason: Int, note: Int, detail: String)], ver: String, run: String = "") { try serialized {
         guard let db else { return }
         for row in rows {
-            guard let stmt = try? prepare("INSERT OR REPLACE INTO recover_cache(ref_key, matched, unexplained, reason, note, detail, ver) VALUES(?,?,?,?,?,?,?)")
+            guard let stmt = try? prepare("INSERT OR REPLACE INTO recover_cache(ref_key, matched, unexplained, reason, note, detail, ver, run) VALUES(?,?,?,?,?,?,?,?)")
             else { continue }
             let matchedText = row.matched.sorted().map(String.init).joined(separator: ",")
             sqlite3_bind_text(stmt, 1, row.ref, -1, Self.transient)
@@ -1654,6 +1666,7 @@ final class VectorStore {
             sqlite3_bind_int(stmt, 5, Int32(row.note))
             sqlite3_bind_text(stmt, 6, row.detail, -1, Self.transient)
             sqlite3_bind_text(stmt, 7, ver, -1, Self.transient)
+            sqlite3_bind_text(stmt, 8, run, -1, Self.transient)
             sqlite3_step(stmt)
             sqlite3_finalize(stmt)
         }
@@ -1671,7 +1684,8 @@ final class VectorStore {
         }
     } }
 
-    /// 读结果快照;指纹不符返回 nil(人脸数据变了,旧分组不可信,必须重扫)
+    /// 读结果快照;指纹不符返回 nil。批193 起调用方拿到 nil 还会试 `loadPeopleResultsAny()`:
+    /// 算法与模型没变只是人脸数据 / 排除数变了时,先从旧快照水化再增量归组,页面不再空着
     func loadPeopleResults(ver: String) -> String? { try serialized {
         guard let db, let stmt = try? prepare("SELECT payload FROM people_results WHERE id = 1 AND ver = ?")
         else { return nil }
@@ -1680,6 +1694,15 @@ final class VectorStore {
         return sqlite3_step(stmt) == SQLITE_ROW
             ? String(cString: sqlite3_column_text(stmt, 0))
             : nil
+    } }
+
+    /// 读库里那一份快照,不看指纹(批193):算法 / 模型是否相同由调用方按 `ver` 的前缀判断
+    func loadPeopleResultsAny() -> (json: String, ver: String)? { try serialized {
+        guard let db, let stmt = try? prepare("SELECT payload, ver FROM people_results WHERE id = 1") else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW,
+              let payload = sqlite3_column_text(stmt, 0), let ver = sqlite3_column_text(stmt, 1) else { return nil }
+        return (String(cString: payload), String(cString: ver))
     } }
 
 

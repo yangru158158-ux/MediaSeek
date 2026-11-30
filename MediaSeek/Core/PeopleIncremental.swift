@@ -17,6 +17,11 @@ enum PeopleIncremental {
     /// 照片重合达到这个比例才算稳定(双向)
     static let stableFraction: Float = 0.95
 
+    /// 取补认缓存时用的两个「对不上任何行」的编号(批193):没有上一轮(第一次 / 换过算法)、上一轮是旧快照(没有编号)。
+    /// 缓存行的编号不是 UUID 就是空串,这两个值永远对不上 → 整份作废、全量重算
+    static let noRunId = "\u{1}none"
+    static let legacyRunId = "\u{1}legacy"
+
     struct Plan: Equatable {
         /// 旧簇号 → 新簇号(按照片重合最多的那个新簇;对不上的旧簇号不在这里)
         var idMap: [Int: Int]
@@ -79,5 +84,12 @@ enum PeopleIncremental {
             if ok { reuse[ref] = translated } else { recompute.append(ref) }
         }
         return (reuse: reuse, recompute: recompute.sorted())
+    }
+
+    /// 旧快照还能不能接着用(批193):快照的版本串以「算法盐 + 模型」开头才算同一套算法——后面跟着的
+    /// 「-f 脸数据 -b 排除数」变了不要紧(先显示旧结果,再增量归组刷新);算法 / 模型换了就不能用,必须全量重做
+    static func sameAlgorithm(snapshotVer: String?, saltModel: String) -> Bool {
+        guard let v = snapshotVer, !saltModel.isEmpty else { return false }
+        return v == saltModel || v.hasPrefix(saltModel + "-")
     }
 }
