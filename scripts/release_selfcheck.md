@@ -571,6 +571,22 @@
    测试:`people_routing_test` 15 项、`people_naming_test` 31 项、`same_name_merge_test` 21 项(整簇合并);本地十七套全过;
    **改了 VectorStore 必须跑本机桩类型检查**(`AppData\Local\Temp\mediaseek-scratch\stub_sqlite\run.cmd <VectorStore.swift AppSelfText.swift
    FaceGatePolicy.swift extra_stub.swift>`——这次它抓到 `serialized { try prepare }` 在非 throws 函数里的编译错误)。
+
+26. **移出照片 / 两组同名 → 立即在当前结果上改,不重新归组(批187;用户 2026-11-30「未命名#7 移除 5 张相片,还是失败」
+   「第二次移除,又一次重新归组,自动的,我没有点」「命名完没有马上合并…重新全部运行了一次…无语」)**——3 (47) 的实际行为:
+   移出只是记进排除表(截图「恢复 10 张已排除照片」证明记上了),然后自动重新归组;排除数 / 标签一变,合影补认缓存作废,
+   全量重跑几分钟,跑完之前照片还在组里;命名合并同理。改法:`PeopleResultOps`(新,只依赖 Foundation)`removingRefs` /
+   `mergingCluster`(成员号替换;成员与「与其他人」都相同的组才并;「不确定人物」与「未命名人物的合影」靠 withOthers 区分);
+   PeoplePanel `excludeNow`(所有组去掉这些照片、personRefs / nameScope 同步、按**当前**指纹 `persistSnapshot`——排除数变了
+   指纹也变)、`mergeNow`(personRefs / nameScope / personNames 并入目标簇、存快照);ClusterDetailView 的回调改成
+   `onExclude` / `onMerge`,`excludeSelected` 核对排除表确实增加了 N 张、成功后退回上一层;`blockFacePhotos` 检查
+   `sqlite3_step` 的返回值;「恢复已排除」仍重新归组(照片要重新聚类)。重新聚类留到下一次手动「重新归组」。
+   测试:`people_result_ops_test` 17 项;本地十八套全过;VectorStore 桩类型检查通过。**不升盐**(聚类算法与快照格式都没变,
+   装上后不用重新归组)。
+   装机判据:移出后照片立刻从组里消失、页面不出现「扫描中」、「恢复 N 张已排除照片」的 N 加上去;两组起同一个名字后立刻并成
+   一组、不出现「扫描中」;diag「人物归组: 移出 N 张照片(…)→ 已从当前结果里去掉,没有重新归组」「人物归组: 「X」两组立即合并」。
+   **教训**:凡「改一个很小的东西」的操作,不能靠全量重算来落实;每个操作都要先想清楚它触发多少计算、缓存会不会作废——
+   批185 / 186 两版都把「立刻生效」寄托在自动重新归组上,而那个归组每次都是全量的,是设计失误。
    装机判据:用户把「刚出生的球球」两组各命名一次 → 命名后自动重新归组,diag「同名并组[刚出生的球球] … 用户给它们起了同一个名字,
    整簇并入 15 张」;8 张那组改名「程玉婷」→「同名裁决 按用户命名的锚保留: 程玉婷」、整簇并入;页面多一个「未命名人物的合影」,
    「未命名#a × 未命名#b」的零碎小组消失;汉堡不变(7 张那组)。**提醒**:锚只能取簇自己的照片;给扫描中调 `start()` 的入口

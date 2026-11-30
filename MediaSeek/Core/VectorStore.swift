@@ -1482,13 +1482,16 @@ final class VectorStore {
     // MARK: - 人脸人工排除(人物归组手动纠错)
 
     /// 排除照片的全部人脸参与聚类(用户勾选「移出本组」的错误照片)。
-    /// 幂等:重复排除无副作用;聚类在排除集合之外重新进行
+    /// 幂等:重复排除无副作用;聚类在排除集合之外重新进行。
+    /// 批187:写入结果要看——以前 sqlite3_step 的返回值被丢掉,写失败(库被锁等)也悄无声息,
+    /// 界面照样提示「已移出」,重新归组后照片还在,用户看到的就是「移出失败」
     func blockFacePhotos(_ refKeys: [String]) throws { try serialized {
         for refKey in refKeys {
             let stmt = try prepare("INSERT OR REPLACE INTO face_block(ref_key) VALUES(?)")
             sqlite3_bind_text(stmt, 1, refKey, -1, Self.transient)
-            sqlite3_step(stmt)
+            let rc = sqlite3_step(stmt)
             sqlite3_finalize(stmt)
+            guard rc == SQLITE_DONE else { throw MSError("移出照片写不进排除表(错误码 \(rc))") }
         }
     } }
 

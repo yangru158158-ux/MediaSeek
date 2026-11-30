@@ -99,6 +99,12 @@ if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_people_routing_test.exe"
 if errorlevel 1 exit /b 1
 
+echo == People result ops 17 assertions (batch 187, local swiftc) ==
+swiftc -O -o "%TEMP%\mediaseek_result_ops_test.exe" scripts\people_result_ops_test.swift MediaSeek\Core\PeopleResultOps.swift
+if errorlevel 1 echo [FAIL] compile error & exit /b 1
+"%TEMP%\mediaseek_result_ops_test.exe"
+if errorlevel 1 exit /b 1
+
 echo == Same-name merge 21 assertions (batch 184/186, local swiftc + Accelerate stub) ==
 if not exist "%TEMP%\mediaseek_win_stubs\Accelerate.swiftmodule" (
   if not exist "%TEMP%\mediaseek_win_stubs" mkdir "%TEMP%\mediaseek_win_stubs"
