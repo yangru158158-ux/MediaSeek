@@ -248,7 +248,7 @@ struct PeoplePanel: View {
             } label: {
                 Label("清除全部人名标签", systemImage: "tag.slash")
             }
-            Text("合影会自动补认同行者:认得出的进组合组,认不出的进「与某人 与其他人」,纯单人照留在单人组。组内可排除错误照片;命名后搜索名字即命中全部照片。移出的照片在「已排除的照片」里可以查看、恢复、隐藏或删除(隐藏的照样不参与归组,只是不在名单里)。给两个组起同一个名字会先问一句「是不是同一个人」,确认后才整簇合并;要拆开:进那个人的组点「排除」、选照片、点「拆出所选」。人脸认不准时以你为准:合影认不出来,就把那一组命名成「A×B」(A、B 是起过名字的人物),照片归到「A × B」;在单张照片的「我的标签」里打的人名也一样算数。")
+            Text("合影会自动补认同行者:认得出的进组合组,认不出的进「与某人 与其他人」,纯单人照留在单人组。组内可排除错误照片;命名后搜索名字即命中全部照片。移出的照片在「已排除的照片」里可以查看、恢复、隐藏或删除(隐藏的照样不参与归组,只是不在名单里)。给两个组起同一个名字会先问一句「是不是同一个人」,确认后才整簇合并;要拆开:进那个人的组点「排除」、选照片、点「拆出所选」。人脸认不准时以你为准:合影认不出来,就把那一组命名成「A×B」(A、B 是起过名字的人物),照片归到「A × B」;在单张照片的「我的标签」里打的人名也一样算数。一组里混了几种照片时,点「排除」进入勾选,选中几张后点「给所选 N 张命名」,一轮一轮把它们分回对的组。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
     }
@@ -922,7 +922,7 @@ struct PeoplePanel: View {
         // 与归组完成路径同一判据、同一个分母,没并进去的同名碎片重开面板后不再顶着同一个名字显示
         let anchors = PeopleNaming.loadAnchors()
         let naming = PeopleNaming.resolveNames(
-            names: Self.decideNames(personRefs: nameScope, tags: app.store.userTagsForRefs(allRefs), anchors: anchors).names,
+            names: Self.decideNames(personRefs: nameScope, tags: Self.voteTags(for: allRefs, store: app.store), anchors: anchors).names,
             photoSets: nameScope.mapValues { Set($0) },
             anchors: anchors)
         m.personNames = naming.kept
@@ -974,6 +974,18 @@ struct PeoplePanel: View {
             }
         }
         return names
+    }
+
+    /// 票选用的标签(批196):不含「亲手指定的」(来源 photo)——那是照片级的判定(归组时按它路由),
+    /// 不该拿来给整个簇起名。否则用户把一批评测 / 合影照片手动指给某个人之后,另一个簇可能因为票数被改名字
+    private static func voteTags(for refs: [String], store: VectorStore) -> [String: [String]] {
+        let rows = (try? store.userTagsWithOrigin(forRefs: refs)) ?? [:]
+        var out: [String: [String]] = [:]
+        for (r, list) in rows {
+            let kept = list.filter { $0.origin != VectorStore.TagOrigin.photo }.map { $0.tag }
+            if !kept.isEmpty { out[r] = kept }
+        }
+        return out
     }
 
     /// 票选 + 用户亲自命名的锚(批192):归组开始的同名并组、归组完成、快照水化三条路径共用,
@@ -1126,8 +1138,7 @@ struct PeoplePanel: View {
                         for m in g { s.insert(data.refs[m.index]) }
                         earlyRefs[ci] = Array(s)
                     }
-                    let earlyTags = store.userTagsForRefs(
-                        Array(Set(earlyRefs.values.flatMap { $0 })))
+                    let earlyTags = Self.voteTags(for: Array(Set(earlyRefs.values.flatMap { $0 })), store: store)
                     // 批192:票选 + 用户亲自命名的锚——票数过不了半的簇(照片多是和别人的合影),用户命名过也算
                     let earlyNaming = Self.decideNames(personRefs: earlyRefs, tags: earlyTags, anchors: nameAnchors)
                     let earlyNames = earlyNaming.names
@@ -1282,7 +1293,7 @@ struct PeoplePanel: View {
                 //(合并在上面的同名并组里做),没有锚的只留照片多的;与快照水化同一判据、同一个分母
                 let naming = PeopleNaming.resolveNames(
                     names: Self.decideNames(personRefs: nameScope,
-                                            tags: store.userTagsForRefs(Array(Set(nameScope.values.flatMap { $0 }))),
+                                            tags: Self.voteTags(for: Array(Set(nameScope.values.flatMap { $0 })), store: store),
                                             anchors: nameAnchors).names,
                     photoSets: nameScope.mapValues { Set($0) }, anchors: nameAnchors)
                 let names = naming.kept
@@ -1655,6 +1666,8 @@ struct ClusterDetailView: View {
     /// 批193:没有名字的单人组,照片上却带着别的有名人物的名字标签(以前归组后自动补上去的残留)——让用户一键清掉
     @State private var staleTags: [String] = []
     @State private var confirmClearStale = false
+    /// 批196:命名弹窗这次是「给勾选的照片命名」而不是「给人物命名」
+    @State private var namingSelection = false
 
     private let columns = [GridItem(.flexible(), spacing: 6),
                            GridItem(.flexible(), spacing: 6),
@@ -1673,6 +1686,7 @@ struct ClusterDetailView: View {
                                 guard !applying else { return }
                                 nameText = personNames[mi] ?? ""
                                 namingMember = mi
+                                namingSelection = false
                                 naming = true
                             } label: {
                                 HStack {
@@ -1746,6 +1760,20 @@ struct ClusterDetailView: View {
                         }
                         .disabled(selected.isEmpty || excluding)
                     }
+                    // 批196(用户 2026-12-01 凌晨:「所见即所得命名、可以复选照片命名直到所有照片回到正确分组」):
+                    // 勾选的照片直接说它们是谁——写人名归到那个人,写「A×B」归到合影组;一轮一轮来,把混在一起的一组拆开
+                    Button {
+                        namingSelection = true
+                        nameText = ""
+                        naming = true
+                    } label: {
+                        Label(selected.isEmpty
+                               ? "或者:点选照片,直接给它们命名(人名 或 A×B)"
+                               : "给所选 \(selected.count) 张命名…",
+                              systemImage: "pencil")
+                            .fontWeight(.semibold)
+                    }
+                    .disabled(selected.isEmpty || excluding)
                 }
                 .padding(12)
                 .background(.bar)
@@ -1789,6 +1817,7 @@ struct ClusterDetailView: View {
                         Button(applying ? "命名中…" : "命名") {
                             nameText = personNames[members[0]] ?? ""
                             namingMember = members[0]
+                            namingSelection = false
                             naming = true
                         }
                         .disabled(applying)
@@ -1796,14 +1825,18 @@ struct ClusterDetailView: View {
                 }
             }
         }
-        .alert("命名这个人物", isPresented: $naming) {
-            TextField("人名,如 张三", text: $nameText)
+        .alert(namingSelection ? "给所选 \(selected.count) 张照片命名" : "命名这个人物", isPresented: $naming) {
+            TextField(namingSelection ? "人名 或 A×B" : "人名,如 张三", text: $nameText)
             Button("命名") { applyName() }
             Button("取消", role: .cancel) {}
         } message: {
-            let n = namingMember.flatMap { personRefs[$0] }?.count ?? 0
-            let extra = max(n - refs.count, 0)
-            Text("命名的是「人」不是「组」:该人物出现的全部 \(n) 张照片都会打上这个名字(本组 \(refs.count) 张 + 合影/多人照 \(extra) 张);搜索名字即可全部找到。合影认不出来时,可以写成「程玉婷×杨如」(两个人都要先起过名字):这些照片就归到「程玉婷 × 杨如」,以后重新归组也保持")
+            if namingSelection {
+                Text("写一个人名(如 程玉婷):这几张归到那个人的组;写合影名(如 程玉婷×杨如):归到合影组。以后重新归组也保持;一轮一轮来,直到照片都回到对的组。只能写已经起过名字的人物")
+            } else {
+                let n = namingMember.flatMap { personRefs[$0] }?.count ?? 0
+                let extra = max(n - refs.count, 0)
+                Text("命名的是「人」不是「组」:该人物出现的全部 \(n) 张照片都会打上这个名字(本组 \(refs.count) 张 + 合影/多人照 \(extra) 张);搜索名字即可全部找到。合影认不出来时,可以写成「程玉婷×杨如」(两个人都要先起过名字):这些照片就归到「程玉婷 × 杨如」,以后重新归组也保持")
+            }
         }
         // 批193:命名弹窗关掉之后再弹确认(两个弹窗不能同时出示,所以等 naming 变回 false)
         .onChange(of: naming) { _, shown in
@@ -1978,14 +2011,25 @@ struct ClusterDetailView: View {
 
     /// 命名弹窗的「命名」(批193):名字已有别的组在用 → 先弹确认(是同一个人才合并——合并后整簇并入、不看像不像,
     /// 想拆开只能进那一组把照片「拆出」);没有别的组在用 → 直接写。
-    /// 批195:写成「A×B」是合影名 → 不给这个人物簇改名,给这些照片亲手打上 A、B 两个名字,归组时归进「A × B」
+    /// 批195:写成「A×B」是合影名 → 不给这个人物簇改名,给这些照片亲手打上 A、B 两个名字,归组时归进「A × B」。
+    /// 批196:勾选模式下给所选照片命名 → 只做「亲手指定」,不动任何人物簇
     private func applyName() {
-        guard let mi = namingMember, !applying else { return }
+        guard !applying else { return }
         let name = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
-        let parts = PeopleNaming.comboParts(name)
-        if parts.count >= 2 {
-            applyCombo(parts, member: mi)
+        if namingSelection {
+            applyNameToSelection(name)
+            return
+        }
+        guard let mi = namingMember else { return }
+        let known = Set(personNames.values.filter { !$0.isEmpty })
+        let parsed = PeopleNaming.assignmentTargets(name, known: known)
+        if parsed.targets.count >= 2 {
+            guard parsed.unknown.isEmpty else {
+                app.notify("「\(parsed.unknown.joined(separator: "、"))」还不是人物的名字。合影写成「A×B」时,A、B 都要先起过名字")
+                return
+            }
+            applyCombo(parsed.targets, member: mi)
         } else if let target = mergeTarget(name: name, member: mi) {
             pendingMerge = (name: name, member: mi, target: target)
         } else {
@@ -1994,33 +2038,50 @@ struct ClusterDetailView: View {
     }
 
     /// 命名成「A×B」(批195;用户 2026-11-30 夜:「刚才那个就是程玉婷×杨如合影,手动命名它,你该把它放到正确组里去,不是造成混乱,
-    /// 你该识别这是一个合并组名字」):这些照片是 A 和 B 的合影。A、B 必须已经是起过名字的人物。
-    /// 给每张照片亲手打上 A、B(来源 photo:归组时以它为准、不随人脸识别走、永远不会被当残留清掉);
-    /// 这些照片上别的名字(不是亲手指定的)去掉;这个人物簇本身不改名、不并。马上增量归组 → 路由进「A × B」
-    private func applyCombo(_ parts: [String], member mi: Int) {
+    /// 你该识别这是一个合并组名字」):这一组的照片是 A 和 B 的合影。这个人物簇本身不改名、不并;照片亲手指定成 A、B
+    private func applyCombo(_ targets: [String], member mi: Int) {
         guard !applying else { return }
-        let known = Set(personNames.values.filter { !$0.isEmpty })
-        let unknown = parts.filter { !known.contains($0) }
-        guard unknown.isEmpty else {
-            app.notify("「\(unknown.joined(separator: "、"))」还不是人物的名字。合影写成「A×B」时,A、B 都要先起过名字")
-            return
-        }
-        applying = true
         let refs = personRefs[mi] ?? []
         guard !refs.isEmpty else {
-            applying = false
             app.notify("这一组里没有照片,没法指定合影")
             return
         }
+        assignManual(targets, refs: refs, what: "")
+    }
+
+    /// 给勾选的照片命名(批196;用户 2026-12-01 凌晨,在「程玉婷 × 刚出生的球球」里:「这一组实际上有程玉婷与杨如合影、
+    /// 程玉婷与刚出生的球球合影、程玉婷一个人拍照,所以该是所见即所得命名、可以复选照片命名直到所有照片回到正确分组」):
+    /// 写人名 → 这几张归到那个人的组;写「A×B」→ 归到合影组。只能是已经起过名字的人物——没有人物簇的新名字这里建不了
+    private func applyNameToSelection(_ name: String) {
+        guard !applying else { return }
+        let refs = Array(selected)
+        guard !refs.isEmpty else { return }
+        let known = Set(personNames.values.filter { !$0.isEmpty })
+        let parsed = PeopleNaming.assignmentTargets(name, known: known)
+        guard parsed.unknown.isEmpty else {
+            app.notify("「\(parsed.unknown.joined(separator: "、"))」还不是人物的名字。给照片命名只能写已经起过名字的人物(合影写成「A×B」);"
+                       + "新名字请先在「本组人物」里起")
+            return
+        }
+        assignManual(parsed.targets, refs: refs, what: "勾选")
+    }
+
+    /// 把一批照片亲手指定成某些人物(批195 命名成合影;批196 给勾选的照片命名)。`targets` 是一个或多个人名,
+    /// 调用方已确认都是起过名字的人物。每张照片打上这些名字(来源 photo:归组时以它为准、不随人脸识别走、
+    /// 永远不会被当残留清掉);这些照片上别的名字(不是亲手指定的)去掉。马上增量归组 →
+    /// 一个名字进那个人的组,不止一个进合影组
+    private func assignManual(_ targets: [String], refs: [String], what: String) {
+        guard !applying, !refs.isEmpty else { return }
+        applying = true
         let refSet = Set(refs)
-        let title = parts.joined(separator: " × ")
-        let others = known.subtracting(parts).sorted()
+        let title = targets.joined(separator: " × ")
+        let others = Set(personNames.values.filter { !$0.isEmpty }).subtracting(targets).sorted()
         Task {
             do {
-                for p in parts {
+                for p in targets {
                     try await app.addUserTag(p, toRefs: refs, origin: VectorStore.TagOrigin.photo)
                 }
-                // 别的有名人物在这些照片上的标签:不是亲手指定的就去掉(用户说了,这是 A×B 的合影)
+                // 别的有名人物在这些照片上的标签:不是亲手指定的就去掉(用户说了,这几张是谁)
                 var removed = 0
                 for y in others {
                     let all = Set(try app.store.refKeysWithUserTag(y))
@@ -2031,11 +2092,14 @@ struct ClusterDetailView: View {
                     removed += stale.count
                 }
                 IndexingCoordinator.DiagLog.shared.event(
-                    "人物归组: 指定 \(refs.count) 张照片是「\(title)」的合影(亲手打上 \(parts.map { "「\($0)」" }.joined()))"
+                    "人物归组: \(what)指定 \(refs.count) 张照片是「\(title)」(亲手打上 \(targets.map { "「\($0)」" }.joined()))"
                     + (removed > 0 ? ",去掉 \(removed) 个别的名字标签" : ""))
                 await MainActor.run {
                     applying = false
                     namingMember = nil
+                    namingSelection = false
+                    selecting = false
+                    selected = []
                     app.notify("已把 \(refs.count) 张照片归到「\(title)」(手动指定,重新归组也保持)")
                     onCombo?(refs)
                     if people.scanning { waitingRegroup = true } else { dismiss() }

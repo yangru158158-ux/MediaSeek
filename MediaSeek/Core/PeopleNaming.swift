@@ -320,4 +320,14 @@ enum PeopleNaming {
             .filter { !$0.isEmpty }
         return parts.count >= 2 ? parts : []
     }
+
+    /// 用户写的一个名字该归到哪些人物(批195 / 196,只用于「亲手指定」——命名成合影、给勾选的照片命名):
+    /// 合影名「A×B」拆成几个,普通人名就是它自己。`unknown` = 其中还不是人物名字的那些(调用方据此提示,不建假人)。
+    /// 给人物簇起新名字不走这里(那条路允许新名字)
+    static func assignmentTargets(_ raw: String, known: Set<String>) -> (targets: [String], unknown: [String]) {
+        let parts = comboParts(raw)
+        let targets = parts.count >= 2 ? parts : [raw.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }
+        let unknown = targets.filter { !known.contains($0) }
+        return (targets, unknown)
+    }
 }

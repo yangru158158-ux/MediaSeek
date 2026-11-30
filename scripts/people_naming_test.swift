@@ -169,6 +169,19 @@ enum PeopleNamingTest {
         expect(PeopleNaming.comboParts("Max").isEmpty && PeopleNaming.comboParts("iPhone X").isEmpty
                && PeopleNaming.comboParts("小x").isEmpty, "不是合影名:字母 x / X 不当分隔符")
 
+        // ---- 批196:用户写的名字该归到哪些人物(给勾选的照片命名;用户 2026-12-01:「所见即所得命名、可以复选照片命名直到所有照片回到正确分组」) ----
+        let known: Set<String> = ["程玉婷", "杨如", "刚出生的球球"]
+        let soloTarget = PeopleNaming.assignmentTargets("程玉婷", known: known)
+        expect(soloTarget.targets == ["程玉婷"] && soloTarget.unknown.isEmpty, "指定:一个已有的人名 → 就归到那个人")
+        let comboTarget = PeopleNaming.assignmentTargets("程玉婷×杨如", known: known)
+        expect(comboTarget.targets == ["程玉婷", "杨如"] && comboTarget.unknown.isEmpty, "指定:合影名 → 两个人")
+        let newTarget = PeopleNaming.assignmentTargets("汉堡", known: known)
+        expect(newTarget.targets == ["汉堡"] && newTarget.unknown == ["汉堡"], "指定:还不是人物名字的 → 列进 unknown(由界面提示,不建假人)")
+        let halfKnown = PeopleNaming.assignmentTargets("程玉婷×汉堡", known: known)
+        expect(halfKnown.targets == ["程玉婷", "汉堡"] && halfKnown.unknown == ["汉堡"], "指定:合影名里有一个不是人物名字 → 只列出那个")
+        let emptyTarget = PeopleNaming.assignmentTargets("   ", known: known)
+        expect(emptyTarget.targets.isEmpty && emptyTarget.unknown.isEmpty, "指定:什么都没写 → 空")
+
         // ---- 批193:去锚 / 改名搬锚:按完整照片集合比对 ----
         // 以前按 60 个样本比对:大组(上千张)里夹着的小组锚(几张)一张都碰不到 → 改名时旧名字下删不干净,
         // 新名字下又只有大组自己的样本、小组盖不住 → 下一轮小组裂出来,名字丢了
@@ -253,7 +266,7 @@ enum PeopleNamingTest {
                "汉堡换路:把仍顶着「汉堡」的组(这里拿 X 的照片示意)当 keepers 传进来 → 它照片上的标签不算残留")
 
         if failed.isEmpty {
-            print("PASS: 人物起名收尾 \(passed) 项断言全部通过(兜底 / 锚的样本编解码 / 记锚去锚 / 主人保留 / 旧认领者 3 倍 / 两组同名合并 / 打平 / 单个 / 对不上 / 与顺序无关 / 用户亲自命名的不看票数 / 去锚按完整集合 / 改名搬锚 / 改名清残留标签 / 合影名拆分)")
+            print("PASS: 人物起名收尾 \(passed) 项断言全部通过(兜底 / 锚的样本编解码 / 记锚去锚 / 主人保留 / 旧认领者 3 倍 / 两组同名合并 / 打平 / 单个 / 对不上 / 与顺序无关 / 用户亲自命名的不看票数 / 去锚按完整集合 / 改名搬锚 / 改名清残留标签 / 合影名拆分 / 指定名字归到哪些人物)")
         } else {
             print("FAIL: 人物起名收尾 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }
