@@ -138,7 +138,7 @@ enum FaceKit {
     static func gateProbe(cg: CGImage) -> (landmarks: Int, rectangles: Int, afterSize: Int, afterYaw: Int, afterQuality: Int,
                                            widthsPct: [Int], yawsDeg: [Int], qualities: [Int]) {
         let request = VNDetectFaceLandmarksRequest()
-        let handler = VNImageRequestHandler(cg: cg, options: [:])
+        let handler = VNImageRequestHandler(cgImage: cg, options: [:])
         do {
             try handler.perform([request])
             let all = request.results ?? []
