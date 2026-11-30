@@ -31,6 +31,7 @@ on:
       - "scripts/people_routing_test.swift"
       - "MediaSeek/Core/PeopleIncremental.swift"
       - "scripts/people_incremental_test.swift"
+      - "scripts/sim_recover_cache_test.py"
       - "scripts/face_gate_policy_test.swift"
       - "scripts/sim_face_backfill_test.py"
       - "scripts/people_diagnostics_test.swift"
@@ -63,6 +64,7 @@ on:
       - "scripts/people_routing_test.swift"
       - "MediaSeek/Core/PeopleIncremental.swift"
       - "scripts/people_incremental_test.swift"
+      - "scripts/sim_recover_cache_test.py"
       - "scripts/face_gate_policy_test.swift"
       - "scripts/sim_face_backfill_test.py"
       - "scripts/people_diagnostics_test.swift"
@@ -193,3 +195,9 @@ jobs:
           swiftc -O MediaSeek/Core/PeopleIncremental.swift \
             scripts/people_incremental_test.swift -o /tmp/peopleincremental
           /tmp/peopleincremental
+
+      # 批189(用户 2026-11-30:「这是增量吗感觉从头开始?」):升级后旧缓存的改挂按 LIKE 模式找——批186 的缓存版本
+      # = 指纹 + "-t" + 标签摘要,摘要是那一轮归组开始时算的,结束时自动补了标签就变了,按当前摘要找整串必然对不上。
+      # SQL 与 VectorStore.renameRecoverCache / loadRecoverCache 逐字相同,真 sqlite3 执行
+      - name: 运行补认缓存改挂 SQL 同构模拟(批189)
+        run: python3 scripts/sim_recover_cache_test.py

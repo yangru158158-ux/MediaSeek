@@ -437,22 +437,21 @@ struct PeoplePanel: View {
         }
         var out: [String: (recovered: Set<Int>, unexplained: Int, reason: Int, note: Int, detail: String)] = [:]
         for (k, v) in cached { out[k] = (v.matched, v.unexplained, v.reason, v.note, v.detail) }
-        let total = refs.count
+        // 批189:进度只数真正要重新补认的照片(命中的缓存直接复用,不占进度)——
+        // 以前命中的也计数,数字从 0 飞快数到两千多,真增量看起来也像从头跑
+        //(用户 2026-11-30:「这是增量吗感觉从头开始?」)
+        let total = refs.reduce(0) { $0 + (cached[$1] == nil ? 1 : 0) }
         progress(0, total)
         var done = 0
         var idx = 0
         var fetchFails = 0
         var pending: [(ref: String, matched: Set<Int>, unexplained: Int, reason: Int, note: Int, detail: String)] = []
-        /// 取下一个待处理照片;命中的缓存直接算完成(被杀后重跑=秒过),
+        /// 取下一个待处理照片;命中的缓存直接跳过(被杀后重跑=秒过),
         /// 攒满 50 张落一次盘,进程再被杀也只丢尾部几十张
         func takeRef() -> String? {
             while idx < refs.count {
                 let r = refs[idx]; idx += 1
-                if cached[r] != nil {
-                    done += 1
-                    if done % 50 == 0 || done == total { progress(done, total) }
-                    continue
-                }
+                if cached[r] != nil { continue }
                 return r
             }
             return nil
@@ -935,11 +934,12 @@ struct PeoplePanel: View {
         // 批188(用户 2026-11-30:「要你设计马上生效,马上做到增量扫描,做完增量再退出」):合影补认缓存改按
         //「人脸数据 + 模型 + 算法」存(不带排除数、不带标签);哪些照片要重算,由 PeopleIncremental 按簇的稳定性决定
         //(见下面取缓存的地方)。批186 的缓存版本带着排除数与标签摘要,升级后把那些行改挂到新版本上,
-        // 第一次归组就不必全量重跑;快照仍按 ver(带排除数)存取
+        // 第一次归组就不必全量重跑;快照仍按 ver(带排除数)存取。
+        // 批189:改挂按「数据版本-b%-t%」这个模式找——批186 的版本 = 指纹 + "-t" + 标签摘要,摘要是那一轮归组开始时算的,
+        // 归组结束时自动补了名字标签就变了;批188 按当前摘要去找整串,一行都没对上,3 (49) 升级后第一次归组是全量
         let cacheVer = store.peopleFingerprint(
             extra: "a26-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))", includeBlocks: false)
-        let migrated = store.renameRecoverCache(
-            from: ver + "-t" + store.peopleTagsDigest(), to: cacheVer)
+        let migrated = store.renameRecoverCache(matching: cacheVer + "-b%-t%", to: cacheVer)
         if migrated > 0 {
             IndexingCoordinator.DiagLog.shared.event("人物归组: 补认缓存 \(migrated) 行改挂到新版本(批186 的旧版本)")
         }

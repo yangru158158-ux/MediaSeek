@@ -135,3 +135,7 @@ if errorlevel 1 exit /b 1
 echo == Face backfill bookkeeping SQL simulation (batch 183, Python sqlite3) ==
 python scripts\sim_face_backfill_test.py
 if errorlevel 1 exit /b 1
+
+echo == Recovery cache rename SQL simulation (batch 189, Python sqlite3) ==
+python scripts\sim_recover_cache_test.py
+if errorlevel 1 exit /b 1

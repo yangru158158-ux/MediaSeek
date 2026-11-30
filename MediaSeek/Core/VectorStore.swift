@@ -1556,26 +1556,6 @@ final class VectorStore {
         return fp
     } }
 
-    /// 用户标签(人名)的摘要(批186):命名会让两个簇合并、后面所有簇的编号挪位,而合影补认缓存里
-    /// 存的是簇号——缓存的版本必须带上它,否则标签变了还复用旧缓存,照片会配给错的人
-    ///(命名后立刻重新归组正好踩在这上面)。FNV-1a 64 位,按(照片, 标签)排序后逐字节算;没有标签 = "0"
-    func peopleTagsDigest() -> String { try serialized {
-        guard let db, let stmt = try? prepare("SELECT ref_key, title FROM items WHERE kind = 'userTag' ORDER BY ref_key, title")
-        else { return "0" }
-        defer { sqlite3_finalize(stmt) }
-        var hash: UInt64 = 1469598103934665603
-        func mix(_ s: String) {
-            for b in s.utf8 { hash = (hash ^ UInt64(b)) &* 1099511628211 }
-        }
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            if let c = sqlite3_column_text(stmt, 0) { mix(String(cString: c)) }
-            mix("|")
-            if let c = sqlite3_column_text(stmt, 1) { mix(String(cString: c)) }
-            mix("\n")
-        }
-        return String(hash, radix: 16)
-    } }
-
     /// 合影补认进度缓存:照片 → (认出的人物簇集合, 未识别主角级脸数, 归类理由,
     /// 理由附注)。被系统杀掉后重跑,已补认的照片直接命中缓存跳过(2048px 复检是
     /// 归组十来分钟里的大头),缓存按指纹版本隔离,人脸数据/算法版本一变自动过期
@@ -1599,15 +1579,17 @@ final class VectorStore {
         return out
     } }
 
-    /// 把某一份旧版本的补认缓存改挂到新版本上(批188):批186 的缓存版本带着排除数与标签摘要
-    ///(`ver + "-t" + peopleTagsDigest()`),升级后那些行如果不改挂,第一次归组又得全量重跑几分钟。
+    /// 把旧版本的补认缓存改挂到新版本上(批188 / 189):批186 的缓存版本 = 指纹 + "-t" + 标签摘要,而摘要是在
+    /// 那一轮归组**开始**时算的,归组结束时自动补了名字标签,摘要就变了——按当前摘要去找整串必然对不上
+    ///(3 (49) 升级后第一次归组因此全量)。改用 LIKE 模式按「人脸数据 + 模型 + 算法」那段找:
+    ///`<数据版本>-b%-t%`,排除数 / 标签不同没关系,哪些照片要重算由 PeopleIncremental 决定。
     /// 返回改挂的行数(0 = 没有可改挂的:那就老老实实全量)
-    func renameRecoverCache(from oldVer: String, to newVer: String) -> Int { try serialized {
-        guard let db, oldVer != newVer, let stmt = try? prepare("UPDATE recover_cache SET ver = ? WHERE ver = ?")
-        else { return 0 }
+    func renameRecoverCache(matching pattern: String, to newVer: String) -> Int { try serialized {
+        guard let db, !pattern.isEmpty, pattern != newVer,
+              let stmt = try? prepare("UPDATE recover_cache SET ver = ? WHERE ver LIKE ?") else { return 0 }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, newVer, -1, Self.transient)
-        sqlite3_bind_text(stmt, 2, oldVer, -1, Self.transient)
+        sqlite3_bind_text(stmt, 2, pattern, -1, Self.transient)
         guard sqlite3_step(stmt) == SQLITE_DONE else { return 0 }
         return Int(sqlite3_changes(db))
     } }
