@@ -11,7 +11,8 @@ rem + people-grouping diagnostics tables (scripts\people_diagnostics_test.swift,
 rem + face gate policy / one-off backfill switch (scripts\face_gate_policy_test.swift, batch 183)
 rem + face backfill bookkeeping SQL simulation (scripts\sim_face_backfill_test.py, batch 183)
 rem + people naming keep-largest rule (scripts\people_naming_test.swift, batch 184)
-rem + same-name merge verification (scripts\same_name_merge_test.swift with scripts\win_stubs, batch 184).
+rem + people routing decision (scripts\people_routing_test.swift, batch 186)
+rem + same-name merge verification (scripts\same_name_merge_test.swift with scripts\win_stubs, batch 184/186).
 rem Runs in seconds before pushing - no macOS CI queue (created 2026-10-23 after
 rem repeated capacity rejections on macOS runners during US peak hours).
 rem One-time deps:
@@ -86,13 +87,19 @@ if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_face_gate_test.exe"
 if errorlevel 1 exit /b 1
 
-echo == People naming rules 26 assertions (batch 184/185, local swiftc) ==
+echo == People naming rules 31 assertions (batch 184/185/186, local swiftc) ==
 swiftc -O -o "%TEMP%\mediaseek_people_naming_test.exe" scripts\people_naming_test.swift MediaSeek\Core\PeopleNaming.swift
 if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_people_naming_test.exe"
 if errorlevel 1 exit /b 1
 
-echo == Same-name merge verification 16 assertions (batch 184, local swiftc + Accelerate stub) ==
+echo == People routing 15 assertions (batch 186, local swiftc) ==
+swiftc -O -o "%TEMP%\mediaseek_people_routing_test.exe" scripts\people_routing_test.swift MediaSeek\Core\PeopleRouting.swift
+if errorlevel 1 echo [FAIL] compile error & exit /b 1
+"%TEMP%\mediaseek_people_routing_test.exe"
+if errorlevel 1 exit /b 1
+
+echo == Same-name merge 21 assertions (batch 184/186, local swiftc + Accelerate stub) ==
 if not exist "%TEMP%\mediaseek_win_stubs\Accelerate.swiftmodule" (
   if not exist "%TEMP%\mediaseek_win_stubs" mkdir "%TEMP%\mediaseek_win_stubs"
   swiftc -emit-module -emit-module-path "%TEMP%\mediaseek_win_stubs\Accelerate.swiftmodule" -module-name Accelerate scripts\win_stubs\accelerate_stub.swift

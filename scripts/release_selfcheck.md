@@ -550,3 +550,28 @@
    装机判据:diag「人物归组: 牌上是截图…」(3 (45) 里 #26 / #31 那两堆网页脸应消失)、「归组取证[组]」行与 归组取证-组.tsv(对屏幕);
    程玉婷与未命名同伴的合影并进一个「程玉婷 与其他人」;「汉堡」在他重新命名前仍在 8 张那组。
    **提醒**:PeopleView 的路由依赖 `names`,起名必须在路由之前;.cmd 注释只用 ASCII。
+
+25. **用户亲自命名的同名簇整簇合并 + 命名后立刻归组 + 扫描中的重算请求不丢 + 未命名人物的合影 + 路由抽成纯函数
+   (批186,改真实归组结果;用户 2026-11-30「命名后不能合并、后来点重新归组才合并、在一组里剔除不相关相片也失败…
+   你的代码可以更严密一点吗」)**——3 (46) 取证:用户给两个组都起「刚出生的球球」,185 的锚每个名字只有一份,第二次把第一次顶掉;
+   他把 8 张那组改名「程玉婷」没生效——`recordAnchor` 用的是 personRefs(含合影),与该簇自己的照片重合不到一半。
+   改法:① `PeopleNaming` 锚改成 `[名字: [[照片样本]]]`(多份;`upserted` / `removed` 纯函数;兼容 185 的单份格式),
+   `resolveNames`:匹配锚的簇(主人)都保留这个名字,照片最多的认领者若不是主人但 ≥ `legacyKeepRatio`(3)× 最大主人
+   (程玉婷主体这种早于锚存在的组)也保留;其余认领者去掉名字;没有主人时兜底 `keepLargestClaimOnly`。返回 keepers / reps。
+   ② `DuplicateScanner.verifiedSameNameMerge(… wholesale:)`:在 wholesale 里的碎片整簇并入(用户说它们是同一个人),其余仍逐脸核验;
+   PeopleView 早期并组:`owners[n] = reps[n]`、`wholesale = keepers − reps`。③ 命名时锚取 `nameScope[mi]`(簇自己的照片;
+   `PeopleModel.nameScope` 水化与归组完成都写),名字已有别的组在用(或锚 ≥ 2 份)→ 立刻 `onChanged?()` 重新归组合并;
+   改名只去掉本组的那份锚(`removeAnchor(name:of:)`)。④ `PeopleModel.rerunRequested`:`start()` 在扫描中被调用时记下来,
+   扫描结束(`.onChange(of: m.scanning)` 或下次 `onAppear`)补跑——以前直接 return,存储改了界面停在旧结果。
+   ⑤ `PeopleRouting.decide`(新,只依赖 Foundation):有名字在场 → combo / others(带没名字的或认不出的同行脸);
+   没有够得上人物的脸 → unknown;只有没名字的人物——一个人 → 他自己的组,不止一个 → `unnamedTogether`
+   (「未命名人物的合影」:members 空 + withOthers=true,与「不确定人物」区分)。⑥ 盐 a25 → a26。
+   ⑦ `VectorStore.peopleTagsDigest()`(FNV-1a,按 userTag 行)拼进合影补认缓存的版本 `cacheVer`:命名让两个簇合并后后面所有簇的
+   编号挪位,缓存里存的却是簇号——标签变了还复用,照片就会配给错的人(命名后立刻重新归组正好踩在这上面);快照仍按数据版本 ver 存取。
+   测试:`people_routing_test` 15 项、`people_naming_test` 31 项、`same_name_merge_test` 21 项(整簇合并);本地十七套全过;
+   **改了 VectorStore 必须跑本机桩类型检查**(`AppData\Local\Temp\mediaseek-scratch\stub_sqlite\run.cmd <VectorStore.swift AppSelfText.swift
+   FaceGatePolicy.swift extra_stub.swift>`——这次它抓到 `serialized { try prepare }` 在非 throws 函数里的编译错误)。
+   装机判据:用户把「刚出生的球球」两组各命名一次 → 命名后自动重新归组,diag「同名并组[刚出生的球球] … 用户给它们起了同一个名字,
+   整簇并入 15 张」;8 张那组改名「程玉婷」→「同名裁决 按用户命名的锚保留: 程玉婷」、整簇并入;页面多一个「未命名人物的合影」,
+   「未命名#a × 未命名#b」的零碎小组消失;汉堡不变(7 张那组)。**提醒**:锚只能取簇自己的照片;给扫描中调 `start()` 的入口
+   都走 rerunRequested;.cmd 注释只用 ASCII;测试里别重复用变量名。

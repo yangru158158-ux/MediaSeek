@@ -345,9 +345,11 @@ enum DuplicateScanner {
     /// 改法:碎片簇的成员对**代表簇**平均脸 ≥ verifyFloor 才并入(分数按代表簇重算),
     /// 没过的留在碎片簇(不足 2 张回落单,与 mergeGroups 同约定)。代表簇的质心取并组前的
     /// 成员,与碎片的处理顺序无关。plan 为空时原样返回。
+    /// 批186:`wholesale` 里的碎片**整个**并入(不看像不像)——那是用户亲自给几个组起了同一个名字
+    /// (「刚出生的球球」两组),他的意思就是它们是同一个人;自动补的 / 旧标签带来的同名才逐脸核验。
     static func verifiedSameNameMerge(
         _ groups: [[(index: Int, score: Float)]], plan: [Int: Int],
-        flat: [Float], dim: Int, verifyFloor: Float
+        flat: [Float], dim: Int, verifyFloor: Float, wholesale: Set<Int> = []
     ) -> (merged: [[(index: Int, score: Float)]],
           report: [(frag: Int, rep: Int, moved: Int, stayed: Int)]) {
         guard dim > 0 else { return (groups, []) }
@@ -381,10 +383,11 @@ enum DuplicateScanner {
                 }
                 var moved: [(index: Int, score: Float)] = []
                 var stayed: [(index: Int, score: Float)] = []
+                let whole = wholesale.contains(frag)
                 for m in groups[frag] {
                     var d: Float = 0
                     vDSP_dotpr(c, 1, base + m.index * dim, 1, &d, vDSP_Length(dim))
-                    if d >= verifyFloor { moved.append((m.index, d)) } else { stayed.append(m) }
+                    if whole || d >= verifyFloor { moved.append((m.index, d)) } else { stayed.append(m) }
                 }
                 out[i].append(contentsOf: moved)
                 if stayed.count >= 2 { leftover.append(stayed) }

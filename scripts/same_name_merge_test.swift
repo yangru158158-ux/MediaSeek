@@ -89,8 +89,19 @@ enum SameNameMergeTest {
         expect(kept.merged.count == 2 && indices(kept.merged[0]) == [0, 1, 7, 8] && indices(kept.merged[1]) == [2, 3, 4, 5, 6],
                "留下的碎片簇接在合并结果后面")
 
+        // 8. 批186:用户给几个组起了同一个名字 = 它们是同一个人 → wholesale 里的碎片整个并入,不看像不像
+        let whole = DuplicateScanner.verifiedSameNameMerge([rep, clinic], plan: [1: 0], flat: data, dim: dim, verifyFloor: 0.40, wholesale: [1])
+        expect(whole.merged.count == 1 && indices(whole.merged[0]) == [0, 1, 2, 3, 4, 5, 6], "整簇合并:5 张不像的脸也全部并入,没有剩余簇")
+        expect(reportIs(whole.report, 1, 0, 5, 0), "整簇合并:报告 并入 5 / 留下 0")
+        let halfAndWhole = DuplicateScanner.verifiedSameNameMerge([rep, clinic, trueFragment], plan: [1: 0, 2: 0], flat: data, dim: dim, verifyFloor: 0.40, wholesale: [2])
+        expect(halfAndWhole.merged.count == 2 && indices(halfAndWhole.merged[0]) == [0, 1, 7, 8] && indices(halfAndWhole.merged[1]) == [2, 3, 4, 5, 6],
+               "同一个代表簇:在 wholesale 里的碎片整簇并,不在的仍逐脸核验(诊所截图留在原簇)")
+        let halfWhole = DuplicateScanner.verifiedSameNameMerge([rep, mixed], plan: [1: 0], flat: data, dim: dim, verifyFloor: 0.40, wholesale: [1])
+        expect(halfWhole.merged.count == 1 && indices(halfWhole.merged[0]) == [0, 1, 9, 10], "整簇合并:不像的那张(130°)也并进来,不回落单")
+        expect(abs(score(whole.merged[0], of: 2) - cosDeg(80)) < 1e-4, "整簇合并:分数仍按代表簇平均脸重算(80° → 0.17)")
+
         if failed.isEmpty {
-            print("PASS: 同名并组逐脸核验 \(passed) 项断言全部通过(诊所截图一张不并 / 真碎片全并且分数重算 / 一半像 / 质心取并组前 / 线上 0.41 / 顺序)")
+            print("PASS: 同名并组 \(passed) 项断言全部通过(诊所截图一张不并 / 真碎片全并且分数重算 / 一半像 / 质心取并组前 / 线上 0.41 / 顺序 / 用户同名整簇合并)")
         } else {
             print("FAIL: 同名并组逐脸核验 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }

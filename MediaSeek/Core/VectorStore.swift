@@ -1551,6 +1551,26 @@ final class VectorStore {
         return fp
     } }
 
+    /// 用户标签(人名)的摘要(批186):命名会让两个簇合并、后面所有簇的编号挪位,而合影补认缓存里
+    /// 存的是簇号——缓存的版本必须带上它,否则标签变了还复用旧缓存,照片会配给错的人
+    ///(命名后立刻重新归组正好踩在这上面)。FNV-1a 64 位,按(照片, 标签)排序后逐字节算;没有标签 = "0"
+    func peopleTagsDigest() -> String { try serialized {
+        guard let db, let stmt = try? prepare("SELECT ref_key, title FROM items WHERE kind = 'userTag' ORDER BY ref_key, title")
+        else { return "0" }
+        defer { sqlite3_finalize(stmt) }
+        var hash: UInt64 = 1469598103934665603
+        func mix(_ s: String) {
+            for b in s.utf8 { hash = (hash ^ UInt64(b)) &* 1099511628211 }
+        }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let c = sqlite3_column_text(stmt, 0) { mix(String(cString: c)) }
+            mix("|")
+            if let c = sqlite3_column_text(stmt, 1) { mix(String(cString: c)) }
+            mix("\n")
+        }
+        return String(hash, radix: 16)
+    } }
+
     /// 合影补认进度缓存:照片 → (认出的人物簇集合, 未识别主角级脸数, 归类理由,
     /// 理由附注)。被系统杀掉后重跑,已补认的照片直接命中缓存跳过(2048px 复检是
     /// 归组十来分钟里的大头),缓存按指纹版本隔离,人脸数据/算法版本一变自动过期

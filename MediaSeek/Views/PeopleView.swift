@@ -73,6 +73,13 @@ final class PeopleModel: ObservableObject {
     @Published var reasons: [String: (reason: Int, note: Int)] = [:]
     /// 逐脸匹配明细(166 起,与 reasons 同源):长按照片显示每张脸的匹配分与裁决
     @Published var details: [String: String] = [:]
+    /// 每个人物簇**自己的**照片(名字判定的分母;批186 起也用来记名字的锚——
+    /// 命名时「这组是哪几张照片」要取它,不能用含合影的 personRefs)
+    @Published var nameScope: [Int: [String]] = [:]
+    /// 归组跑着的时候又有人要求重算(剔除照片 / 恢复 / 命名要合并):记下来,
+    /// 这一跑结束立刻补跑一次——以前直接丢掉,界面停在旧结果上(用户 2026-11-30
+    /// 「在一组里剔除不相关相片也失败」)
+    var rerunRequested = false
 }
 
 struct PeopleView: View {
@@ -150,6 +157,11 @@ struct PeoplePanel: View {
                 faceTotal = app.store.faceStats().faces
                 blockedCount = app.store.blockedFacePhotoCount()
                 hydrateIfNeeded()
+                rerunAfterScanIfRequested()
+            }
+            // 批186:扫描期间收到的重算请求(剔除照片 / 恢复 / 命名要合并)在扫描结束时补跑
+            .onChange(of: m.scanning) { _, scanning in
+                if !scanning { rerunAfterScanIfRequested() }
             }
             .confirmationDialog("确定清除全部人名标签?", isPresented: $confirmClearTags,
                                 titleVisibility: .visible) {
@@ -249,8 +261,8 @@ struct PeoplePanel: View {
             Text("人物 \(m.totalPersons) 人 · \(m.groups.count) 组")
         } footer: {
             Text(m.unknownCount > 0
-                 ? "截图/低质量/大侧脸不入库;每张脸都与平均脸核验达标才归属,拿不准的 \(m.unknownCount) 张在「不确定人物」。角标=与平均脸的相似度。不足 \(foldThreshold) 张的组默认折叠。归组含合影第二人现场补认(2048px 复检,约多花几分钟);认不出的同行人照片归「与其他人」。"
-                 : "截图/低质量/大侧脸不入库;每张脸都与平均脸核验达标才归属,拿不准的进「不确定人物」。角标=与平均脸的相似度。不足 \(foldThreshold) 张的组默认折叠。归组含合影第二人现场补认(2048px 复检,约多花几分钟);认不出的同行人照片归「与其他人」。")
+                 ? "截图/低质量/大侧脸不入库;每张脸都与平均脸核验达标才归属,拿不准的 \(m.unknownCount) 张在「不确定人物」。角标=与平均脸的相似度。不足 \(foldThreshold) 张的组默认折叠。归组含合影第二人现场补认(2048px 复检,约多花几分钟);认不出的同行人照片归「与其他人」;合影里没名字的人也算「与其他人」,只有没名字的人的合影统一在「未命名人物的合影」。给几个组起同一个名字,它们会并成一组。"
+                 : "截图/低质量/大侧脸不入库;每张脸都与平均脸核验达标才归属,拿不准的进「不确定人物」。角标=与平均脸的相似度。不足 \(foldThreshold) 张的组默认折叠。归组含合影第二人现场补认(2048px 复检,约多花几分钟);认不出的同行人照片归「与其他人」;合影里没名字的人也算「与其他人」,只有没名字的人的合影统一在「未命名人物的合影」。给几个组起同一个名字,它们会并成一组。")
         }
     }
 
@@ -272,7 +284,9 @@ struct PeoplePanel: View {
     }
 
     private func groupTitle(_ g: ComboGroup) -> String {
-        guard !g.members.isEmpty else { return "不确定人物" }
+        // 成员为空的两组用 withOthers 区分:「不确定人物」(没有任何够得上人物的脸)与
+        // 「未命名人物的合影」(批186:照片里只有没名字的人物、且不止一个,不再两两拆成零碎小组)
+        guard !g.members.isEmpty else { return g.withOthers ? "未命名人物的合影" : "不确定人物" }
         let parts = g.members.map(personDisplay)
         let base = parts.count == 1 ? parts[0] : parts.joined(separator: " × ")
         return g.withOthers ? "\(base) 与其他人" : base
@@ -287,6 +301,7 @@ struct PeoplePanel: View {
             ClusterDetailView(members: g.members,
                               refs: g.refs, scores: g.scores,
                               personNames: $m.personNames, personRefs: m.personRefs,
+                              nameScope: m.nameScope,
                               title: groupTitle(g), withOthers: g.withOthers,
                               reasons: m.reasons,
                               details: m.details,
@@ -793,7 +808,7 @@ struct PeoplePanel: View {
     /// 人名按当前标签重推——重命名/清标签无需重扫
     private func hydrateIfNeeded() {
         guard m.groups.isEmpty, !m.scanning else { return }
-        // 算法盐 a25(批185 由 a24 升:未命名的脸在合影里算「其他人」+ 截图脸不参与 + 名字按锚定主人,归组结果会变):归组/补认逻辑变更必须升盐——旧快照与补认缓存不能复活旧裁决。
+        // 算法盐 a26(批186 由 a25 升:用户亲自命名的同名簇整簇合并 + 只有未命名人物的合影并成一组 + 路由抽成纯函数,归组结果会变):归组/补认逻辑变更必须升盐——旧快照与补认缓存不能复活旧裁决。
         // (人脸行/排除/模型)不含算法版本,163 的旧判决经快照水化+缓存命中在
         // 164 原样复活,用户看到的就是"修了没变化"。第十四批:J 破平局(同框
         // 先验裁决二义脸)改变了 U→J 的转正集合,旧快照/缓存必须作废重判;
@@ -806,7 +821,7 @@ struct PeoplePanel: View {
         // 在 -1 标记态(重建中断设备)从「不下判」变为生效,属裁决集合改变,
         // 依教训③升盐作废旧快照(验收 low)
         let ver = app.store.peopleFingerprint(
-            extra: "a25-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))")
+            extra: "a26-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))")
         guard let json = app.store.loadPeopleResults(ver: ver),
               let data = json.data(using: .utf8),
               let snap = try? JSONDecoder().decode(PeopleSnapshot.self, from: data) else {
@@ -828,9 +843,10 @@ struct PeoplePanel: View {
         // 名字重推用扫描时的簇口径分母(快照 nameScope),与扫描完成路径同判据;
         // 全量 personRefs 做分母会把补标签失败过的会话里的人物稀释成「未命名」
         let nameScope = snap.nameScope ?? snap.personRefs
-        // 批184:同名只留一组(与归组完成路径同一判据、同一个分母),没并进去的同名碎片
-        // 重开面板后不再顶着同一个名字显示;批185:有锚的名字归用户亲自命名的那一簇
-        let naming = PeopleNaming.resolveOwners(
+        m.nameScope = nameScope
+        // 批184~186:同名的几个簇——用户亲自命名过的(锚)保留并合并,没锚的只留照片多的;
+        // 与归组完成路径同一判据、同一个分母,没并进去的同名碎片重开面板后不再顶着同一个名字显示
+        let naming = PeopleNaming.resolveNames(
             names: Self.deriveNames(personRefs: nameScope, tags: app.store.userTagsForRefs(allRefs)),
             photoSets: nameScope.mapValues { Set($0) },
             anchors: PeopleNaming.loadAnchors())
@@ -864,8 +880,17 @@ struct PeoplePanel: View {
         return names
     }
 
+    /// 扫描期间收到的重算请求在这一跑结束时补跑;面板关着时错过结束时机,下次打开再补
+    private func rerunAfterScanIfRequested() {
+        guard !m.scanning, m.rerunRequested else { return }
+        m.rerunRequested = false
+        start()
+    }
+
     private func start() {
-        guard !m.scanning else { return }
+        // 批186:正在跑的时候不丢请求——记下来,跑完补一次(剔除照片 / 恢复已排除 / 命名要合并都走这里)。
+        // 以前直接 return,存储里已经改了、界面却停在旧结果上
+        guard !m.scanning else { m.rerunRequested = true; return }
         // 守卫:人脸模型换了但脸数据还没按新模型重嵌——此时聚类的是旧模型向量,
         // 新旧嵌入空间不通用,聚出来的必然混人。重建中(库被清空重嵌)不拦,
         // 聚的是已完成部分的新向量
@@ -882,10 +907,14 @@ struct PeoplePanel: View {
         let faceModel = app.models.face
         let model = app.people   // 结果写共享模型:面板关了再开不丢(160 教训)
         // 指纹:人脸数据/排除集合/模型任一变化,快照与补认缓存自动作废;
-        // a25=算法盐(批185 由 a24 升),归组逻辑变更必须升盐(与 hydrateIfNeeded 同串;
+        // a26=算法盐(批186 由 a25 升),归组逻辑变更必须升盐(与 hydrateIfNeeded 同串;
         // a20→a21=第四十九批掩码修复激活 SigLIP 兜底层,见上)
         let ver = store.peopleFingerprint(
-            extra: "a25-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))")
+            extra: "a26-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))")
+        // 批186:合影补认缓存的版本再带上用户标签的摘要——命名会让两个簇合并、后面所有簇的编号挪位,
+        // 缓存里存的却是簇号;标签变了还复用,照片就会配给错的人(命名后立刻重新归组正好踩在这上面)。
+        // 快照仍按数据版本 ver 存取:重命名不改人脸数据,重开面板照常恢复、名字按当前标签重推
+        let cacheVer = ver + "-t" + store.peopleTagsDigest()
         // 「扫描中」记账 + 屏幕常亮:退后台被系统结束进程后,重开面板能明确
         // 告知「上次未完成」;常亮防前台锁屏挂起
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "peopleScanRunning")
@@ -982,19 +1011,29 @@ struct PeoplePanel: View {
                     let earlyTags = store.userTagsForRefs(
                         Array(Set(earlyRefs.values.flatMap { $0 })))
                     let earlyNames = Self.deriveNames(personRefs: earlyRefs, tags: earlyTags)
-                    // 批185:用户亲自命名的那一簇(锚的主人)当代表,别的簇往它那里并;没有锚仍取簇号最小的
-                    let earlyFix = PeopleNaming.resolveOwners(
+                    // 批185 / 186:同名的几个簇——用户亲自命名过的(锚的主人,以及保留下来的旧认领者)整簇并进代表;
+                    // 没有锚的碎片逐脸核验,不像的留在自己的簇(见 verifiedSameNameMerge)
+                    let earlyFix = PeopleNaming.resolveNames(
                         names: earlyNames, photoSets: earlyRefs.mapValues { Set($0) }, anchors: nameAnchors)
                     var owners: [String: Int] = [:]
-                    for (ci, n) in earlyFix.kept { owners[n] = ci }
+                    var wholesale = Set<Int>()
+                    for (n, keep) in earlyFix.keepers {
+                        guard let rep = earlyFix.reps[n] else { continue }
+                        owners[n] = rep
+                        wholesale.formUnion(keep.filter { $0 != rep })
+                    }
                     let plan = FaceRecoveryPolicy.sameNameMergePlan(clusterNames: earlyNames, owners: owners)
                     if !plan.isEmpty {
                         let merged = DuplicateScanner.verifiedSameNameMerge(
-                            scored, plan: plan, flat: data.flat, dim: data.dim, verifyFloor: verifyFloor)
+                            scored, plan: plan, flat: data.flat, dim: data.dim, verifyFloor: verifyFloor,
+                            wholesale: wholesale)
                         scored = merged.merged
                         for r in merged.report {
+                            let how = wholesale.contains(r.frag)
+                                ? "用户给它们起了同一个名字,整簇并入 \(r.moved) 张"
+                                : "过核验并入 \(r.moved) 张 / 没过留下 \(r.stayed) 张(留在原簇)"
                             IndexingCoordinator.DiagLog.shared.event(
-                                "同名并组[\(earlyNames[r.frag] ?? "?")] 碎片 \(r.frag) → 代表 \(r.rep): 过核验并入 \(r.moved) 张 / 没过留下 \(r.stayed) 张(留在原簇)")
+                                "同名并组[\(earlyNames[r.frag] ?? "?")] 碎片 \(r.frag) → 代表 \(r.rep): \(how)")
                         }
                     }
                 }
@@ -1064,7 +1103,7 @@ struct PeoplePanel: View {
                 var fetchFails = 0
                 if let faceModel {
                     // 先取补认进度缓存:被系统杀掉后重跑,已处理的照片秒过
-                    let cached = store.loadRecoverCache(ver: ver)
+                    let cached = store.loadRecoverCache(ver: cacheVer)
                     (recovered, fetchFails) = await Self.recoverCompanions(
                         refs: Array(baseKeys.keys), baseKeys: baseKeys,
                         centroids: centroids, dim: data.dim,
@@ -1072,7 +1111,7 @@ struct PeoplePanel: View {
                         siglipAnchors: siglipAnchors,
                         coOccurrence: coOccurrence, clusterMembers: clusterMembers,
                         flat: data.flat,
-                        cached: cached, store: store, ver: ver) { done, total in
+                        cached: cached, store: store, ver: cacheVer) { done, total in
                         Task { @MainActor in model.progress = (done, total) }
                     }
                 }
@@ -1094,9 +1133,9 @@ struct PeoplePanel: View {
                     nameScope[ci] = Array(clusterRefSets[ci] ?? []).sorted()
                 }
                 // 批185:起名提到路由之前——合影里「谁算其他人」要看人物有没有名字。
-                // 同名裁决:有锚的名字归用户亲自命名的那一簇,没有锚归照片多的那一簇
-                //(与快照水化同一判据、同一个分母);没并进去的同名碎片改回未命名
-                let naming = PeopleNaming.resolveOwners(
+                // 批186:同名裁决(PeopleNaming.resolveNames)——用户亲自命名过的簇(锚)保留并整簇合并
+                //(合并在上面的同名并组里做),没有锚的只留照片多的;与快照水化同一判据、同一个分母
+                let naming = PeopleNaming.resolveNames(
                     names: Self.deriveNames(personRefs: nameScope,
                                              tags: store.userTagsForRefs(Array(Set(nameScope.values.flatMap { $0 })))),
                     photoSets: nameScope.mapValues { Set($0) }, anchors: nameAnchors)
@@ -1107,58 +1146,51 @@ struct PeoplePanel: View {
                         "同名去重[\(d.name)] 簇 \(d.cluster)(\(nameScope[d.cluster]?.count ?? 0) 张照片)不是这个名字的主人(按用户命名的锚 / 照片数),改回未命名")
                 }
                 if !naming.anchored.isEmpty {
-                    IndexingCoordinator.DiagLog.shared.event("同名裁决 按用户命名的锚定下主人: \(naming.anchored.joined(separator: " / "))")
+                    IndexingCoordinator.DiagLog.shared.event("同名裁决 按用户命名的锚保留: \(naming.anchored.joined(separator: " / "))")
                 }
+                // 路由(批186 起判断在 PeopleRouting.decide,每种情形都有断言):
+                //  ① 有名字的人物在场 → 「A」「A × B」;带着没名字的 / 认不出的同行脸 → 「A 与其他人」(批185)
+                //  ② 没有任何够得上人物的脸 → 「不确定人物」
+                //  ③ 只有没名字的人物:一个人 → 他自己的组;不止一个 → 统一的「未命名人物的合影」
+                var unnamedTogetherRefs: [String] = []
+                var unnamedTogetherScores: [Float] = []
                 for (r, cs) in refClusters {
                     let libKey = cs.intersection(persons)
                     let rec = recovered[r]
                     if let rec { reasonsMap[r] = (rec.reason, rec.note); detailsMap[r] = rec.detail }
-                    var key = libKey
-                    if let rec {
-                        key.formUnion(rec.recovered)
-                        // 纯单人确认剥离(第二十六批):单主角脸+已解释+躯干/SigLIP
-                        // 均无同行证据(reason=4)时,入库期存下的远景/幻影脸簇资格
-                        // 一律不认——照片只按现场复检认出的主角路由。实测库存远景
-                        // 脸把单人照锚进「程玉婷×未命名」,复检端的闸门管不到库存
-                        if rec.reason == 4, !rec.recovered.isEmpty {
-                            key = rec.recovered
-                        }
-                    }
                     if let rec, !rec.recovered.isSubset(of: libKey) { statRecovered += 1 }
-                    // 批185(用户 2026-11-30「小组好多…感觉更乱了」):没名字的人物在合影里算「其他人」——
-                    // 照片里只要有有名字的人物,未命名的脸(库存的 / 现场补认的)就不再各自拆出
-                    // 「某某 × 未命名#n」小组,统一进「某某 与其他人」;照片里没有有名字的人物时照旧
-                    //(未命名的人物自己成组,方便用户看了再命名;命名之后合影才展开成组合组)
-                    var withUnnamed = false
-                    let namedKey = key.intersection(named)
-                    if !namedKey.isEmpty {
-                        withUnnamed = !key.subtracting(named).isEmpty
-                        key = namedKey
-                    }
+                    let decision = PeopleRouting.decide(
+                        stored: cs, recovered: rec?.recovered, reason: rec?.reason,
+                        unexplained: rec?.unexplained ?? 0, persons: persons, named: named)
                     let best = cs.compactMap { clusterBest[$0]?[r] }.max() ?? Float(1)
-                    if key.isEmpty {
+                    switch decision.bucket {
+                    case .unknown:
                         unknownRefs.append(r); unknownScores.append(best)
-                    } else if (rec?.unexplained ?? 0) >= 1 || withUnnamed {
-                        // 主角认得出 + 还有认不出的主角级同行脸(侧/糊,身份匹配
-                        // 不可行)→ 「主角 与其他人」。用户三轮定稿:这批不能装作
-                        // 单人;逐张分流,不污染纯单人组(157 组级打标教训)
-                        var entry = othersMap[key] ?? ([], [])
+                    case .others:
+                        // 主角认得出 + 还有认不出 / 没名字的同行脸 → 「主角 与其他人」。
+                        // 用户三轮定稿:这批不能装作单人;逐张分流,不污染纯单人组(157 组级打标教训)
+                        var entry = othersMap[decision.key] ?? ([], [])
                         entry.refs.append(r); entry.scores.append(best)
-                        othersMap[key] = entry
+                        othersMap[decision.key] = entry
                         statOthers += 1
-                    } else {
-                        var entry = comboMap[key] ?? ([], [])
+                    case .unnamedTogether:
+                        unnamedTogetherRefs.append(r); unnamedTogetherScores.append(best)
+                    case .combo:
+                        var entry = comboMap[decision.key] ?? ([], [])
                         entry.refs.append(r); entry.scores.append(best)
-                        comboMap[key] = entry
+                        comboMap[decision.key] = entry
                     }
                 }
                 var ordered: [(members: [Int], refs: [String], scores: [Float], withOthers: Bool)] =
                     comboMap.map { (Array($0.key).sorted(), $0.value.refs, $0.value.scores, false) }
                     + othersMap.map { (Array($0.key).sorted(), $0.value.refs, $0.value.scores, true) }
-                // 不确定组先入列再排序:它也是普通一组,按照片数排(153 排序 bug 教训:
+                // 不确定组 / 未命名人物的合影先入列再排序:它们也是普通一组,按照片数排(153 排序 bug 教训:
                 // 排序后追加会让 44 张的不确定组落在 10 张组后面)
                 if !unknownRefs.isEmpty {
                     ordered.append(([], unknownRefs, unknownScores, false))
+                }
+                if !unnamedTogetherRefs.isEmpty {
+                    ordered.append(([], unnamedTogetherRefs, unnamedTogetherScores, true))
                 }
                 // 按组内照片数降序(用户指定)
                 ordered.sort { $0.refs.count > $1.refs.count }
@@ -1220,7 +1252,8 @@ struct PeoplePanel: View {
                     outGroups.append(ComboGroup(id: i, members: o.members,
                                                 refs: alive, scores: scores, withOthers: o.withOthers))
                 }
-                let unknownAlive = outGroups.first { $0.members.isEmpty }?.refs.count ?? 0
+                // 不确定人物 = 成员为空且不是「未命名人物的合影」(后者用 withOthers 区分)
+                let unknownAlive = outGroups.first { $0.members.isEmpty && !$0.withOthers }?.refs.count ?? 0
                 // 批185(用户 2026-11-30:「人物归组那一页太长无法完整截图,你需要将它加入调试信息」):把这一页
                 // 实际显示的组(按照片数排好的顺序、与界面同一标题)写进 归组取证-组.tsv,diag 留摘要行;
                 // 每组给最新 3 张、最旧 3 张照片的 ref 与拍摄日期,对着表就知道屏幕上是什么
@@ -1228,7 +1261,8 @@ struct PeoplePanel: View {
                 dateFmt.dateFormat = "yyyy-MM-dd"
                 var groupRows: [PeopleDiagnostics.GroupRow] = []
                 for (i, g) in outGroups.enumerated() {
-                    let title = g.members.isEmpty ? "不确定人物"
+                    let title = g.members.isEmpty
+                        ? (g.withOthers ? "未命名人物的合影" : "不确定人物")
                         : g.members.map { names[$0] ?? "未命名#\($0)" }.joined(separator: " × ")
                             + (g.withOthers ? " 与其他人" : "")
                     let dated = g.refs.map { (ref: $0, date: fetched[$0]?.creationDate) }
@@ -1283,6 +1317,7 @@ struct PeoplePanel: View {
                     model.groups = outGroups
                     model.personNames = names
                     model.personRefs = refsOf
+                    model.nameScope = nameScope
                     model.assets = fetched
                     model.totalPersons = persons.count
                     model.unknownCount = unknownAlive
@@ -1364,6 +1399,8 @@ struct ClusterDetailView: View {
     let scores: [Float]
     @Binding var personNames: [Int: String]
     let personRefs: [Int: [String]]
+    /// 每个人物簇自己的照片(批186:命名记锚用)
+    var nameScope: [Int: [String]] = [:]
     let title: String
     /// 「主角 与其他人」组(members 也恰好是 1 个主角,但照片里有认不出的
     /// 同行脸):单人组诊断角标不得在此组显示——第十四批实测「见N脸·均判
@@ -1575,10 +1612,15 @@ struct ClusterDetailView: View {
         guard !name.isEmpty else { return }
         applying = true
         let refs = personRefs[mi] ?? []
+        // 批186:记锚用该簇**自己的**照片(nameScope)——3 (46) 上用了含合影的全量 personRefs,
+        // 重合不到一半,锚没生效(用户把 8 张那组改名「程玉婷」,重新归组后仍是未命名);没有时才退回全量
+        let coreRefs = nameScope[mi] ?? refs
         // 重命名=覆盖:先删该人身上的旧名标签再写新名,不能累积两个名字
         // (155 用户点名:第二次命名要覆盖第一次)
         let oldName = personNames[mi] ?? ""
         let cleanup = (!oldName.isEmpty && oldName != name) ? oldName : nil
+        // 别的组现在也显示着这个名字(在主线程上先读出来)
+        let otherShowsName = personNames.contains { $0.key != mi && $0.value == name }
         Task {
             do {
                 if let cleanup {
@@ -1586,17 +1628,25 @@ struct ClusterDetailView: View {
                 }
                 // 批量通道:向量只嵌一次(此前逐张推理,命名两千张要几十分钟)
                 try await app.addUserTag(name, toRefs: refs)
-                // 批185:记锚——这个名字从此归用户亲自命名的这一组(别的组照片上有同名标签也抢不走);
-                // 改名时旧名字的锚一并去掉
-                PeopleNaming.recordAnchor(name: name, refs: refs)
-                if let cleanup { PeopleNaming.removeAnchor(name: cleanup) }
+                // 批185 / 186:记锚——用户亲自给这一组起了这个名字;同一个名字可以有多份锚
+                //(给几个组起同一个名字 = 它们是同一个人);改名时只去掉这个名字下属于本组的那一份
+                PeopleNaming.recordAnchor(name: name, refs: coreRefs)
+                if let cleanup { PeopleNaming.removeAnchor(name: cleanup, of: coreRefs) }
+                // 批186(用户:「命名后不能合并、后来点重新归组才合并」):这个名字已经有别的组在用
+                //(现在显示着,或用户以前给别的组也起过)→ 两组是同一个人,立刻重新归组合并,不用等下一次
+                let sharedName = otherShowsName || (PeopleNaming.loadAnchors()[name]?.count ?? 0) >= 2
                 await MainActor.run {
                     applying = false
                     personNames[mi] = name
                     namingMember = nil
-                    app.notify(cleanup != nil
-                               ? "已把「\(cleanup)」改名为「\(name)」(\(refs.count) 张照片)"
-                               : "已给 \(refs.count) 张照片打上「\(name)」标签,搜索「\(name)」即可找到")
+                    if sharedName {
+                        app.notify("给两组都起了「\(name)」:它们是同一个人,正在重新归组合并")
+                        onChanged?()
+                    } else {
+                        app.notify(cleanup != nil
+                                   ? "已把「\(cleanup)」改名为「\(name)」(\(refs.count) 张照片)"
+                                   : "已给 \(refs.count) 张照片打上「\(name)」标签,搜索「\(name)」即可找到")
+                    }
                 }
             } catch {
                 await MainActor.run { applying = false; app.fail(error) }
