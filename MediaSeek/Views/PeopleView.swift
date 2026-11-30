@@ -2198,15 +2198,14 @@ struct ExcludedPhotosView: View {
         Task {
             do {
                 let fetch = PHAsset.fetchAssets(withLocalIdentifiers: [ref], options: nil)
-                var deletedFromLibrary = false
                 if fetch.count > 0 {
                     try await PHPhotoLibrary.shared().performChanges {
                         PHAssetChangeRequest.deleteAssets(fetch as NSFastEnumeration)
                     }
-                    deletedFromLibrary = true
                 }
                 try? app.store.removeEverythingForRef(ref)
                 try? app.store.unblockFacePhoto(ref)
+                let deletedFromLibrary = fetch.count > 0
                 await MainActor.run {
                     removeRow(ref)
                     busy = false
