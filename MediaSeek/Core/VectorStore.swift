@@ -80,6 +80,10 @@ final class VectorStore {
         // 人工排除的照片:用户在人物归组里勾选「移出本组」的错误分组照片,
         // 全部人脸不参与聚类(153 用户要求:人工排除个别错误分组)
         try exec("CREATE TABLE IF NOT EXISTS face_block(ref_key TEXT PRIMARY KEY)")
+        // 批191(用户 2026-11-30:「从相册删除,或者别再出现在名单,除非选择恢复,两种方式兼而有之」):
+        // 排除行可以「隐藏」——照片照样不参与归组,只是不再出现在「已排除的照片」名单里,
+        // 点「显示已隐藏的」才找得回来。旧行补列,默认 0 = 照常显示
+        try? exec("ALTER TABLE face_block ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
         // 一次性迁移:132 版人脸对齐几何错误(变换顺序反+y 轴未翻转),全部对齐图
         // 是黑图、人脸嵌入彼此相同(36 张脸归一组实锤)——清空脸向量与记账,
         // 下一次同步自动全量重嵌(走修复后的对齐)
@@ -1500,38 +1504,55 @@ final class VectorStore {
         }
     } }
 
-    /// 当前被排除的照片数(设置区显示用)
-    func blockedFacePhotoCount() -> Int { try serialized {
-        guard let db, let stmt = try? prepare("SELECT COUNT(*) FROM face_block") else { return 0 }
+    /// 当前被排除、且显示在「已排除的照片」名单里的照片数(设置区显示用;隐藏的不算)
+    func blockedFacePhotoCount() -> Int { faceBlockCount(hidden: false) }
+
+    /// 已隐藏的排除照片数(批191:照片照样不参与归组,只是不在名单里)
+    func hiddenFacePhotoCount() -> Int { faceBlockCount(hidden: true) }
+
+    private func faceBlockCount(hidden: Bool) -> Int { try serialized {
+        guard let db, let stmt = try? prepare("SELECT COUNT(*) FROM face_block WHERE hidden = ?") else { return 0 }
         defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, hidden ? 1 : 0)
         return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int(stmt, 0)) : 0
     } }
 
-    /// 恢复全部被排除的照片(重新参与归组)
-    func unblockAllFacePhotos() throws { try serialized {
-        let stmt = try prepare("DELETE FROM face_block")
+    /// 已排除的照片与它是否被隐藏(批190 的「已排除照片」入口 / 批191 的隐藏),按照排除的先后。
+    /// 以前只有一行「恢复 N 张」的一键按钮,看不到是哪些照片
+    //(用户 2026-11-30:「16 张做一个入口支持恢复或者删除」→「从相册删除,或者别再出现在名单,除非选择恢复」)
+    func blockedFacePhotoStates() -> [(ref: String, hidden: Bool)] { try serialized {
+        guard let db, let stmt = try? prepare("SELECT ref_key, hidden FROM face_block ORDER BY rowid") else { return [] }
         defer { sqlite3_finalize(stmt) }
-        sqlite3_step(stmt)
-    } }
-
-    /// 已排除的照片,按照排除的先后(批190「已排除照片」入口:以前只有一行「恢复 N 张」的一键按钮,
-    /// 看不到是哪些照片;用户 2026-11-30:「16 张做一个入口支持恢复或者删除」)
-    func blockedFacePhotoRefs() -> [String] { try serialized {
-        guard let db, let stmt = try? prepare("SELECT ref_key FROM face_block ORDER BY rowid") else { return [] }
-        defer { sqlite3_finalize(stmt) }
-        var out: [String] = []
+        var out: [(ref: String, hidden: Bool)] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            if let c = sqlite3_column_text(stmt, 0) { out.append(String(cString: c)) }
+            if let c = sqlite3_column_text(stmt, 0) {
+                out.append((String(cString: c), sqlite3_column_int(stmt, 1) != 0))
+            }
         }
         return out
     } }
 
     /// 恢复一张被排除的照片(重新参与归组;归组由调用方触发)
-    func unblockFacePhoto(_ refKey: String) throws { try serialized {
-        let stmt = try prepare("DELETE FROM face_block WHERE ref_key = ?")
+    func unblockFacePhoto(_ refKey: String) throws { try unblockFacePhotos([refKey]) }
+
+    /// 恢复几张被排除的照片(批191:名单页的「全部恢复」只恢复列出来的那些,隐藏的没点开就不动)
+    func unblockFacePhotos(_ refKeys: [String]) throws { try serialized {
+        for refKey in refKeys {
+            let stmt = try prepare("DELETE FROM face_block WHERE ref_key = ?")
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_text(stmt, 1, refKey, -1, Self.transient)
+            guard sqlite3_step(stmt) == SQLITE_DONE else { throw MSError("恢复已排除的照片失败") }
+        }
+    } }
+
+    /// 隐藏 / 取消隐藏一张已排除的照片(批191:用户「从相册删除,或者别再出现在名单,除非选择恢复,两种方式兼而有之」)。
+    /// 隐藏 = 照片照样不参与归组,只是不再出现在名单里;归组结果不变,不用重新归组
+    func hideFacePhoto(_ refKey: String, hidden: Bool) throws { try serialized {
+        let stmt = try prepare("UPDATE face_block SET hidden = ? WHERE ref_key = ?")
         defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, refKey, -1, Self.transient)
-        guard sqlite3_step(stmt) == SQLITE_DONE else { throw MSError("恢复已排除的照片失败") }
+        sqlite3_bind_int(stmt, 1, hidden ? 1 : 0)
+        sqlite3_bind_text(stmt, 2, refKey, -1, Self.transient)
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw MSError("隐藏已排除的照片失败") }
     } }
 
     /// 批量取照片的已有用户标签(人物归组展示组名用),IN 列表分片绑定

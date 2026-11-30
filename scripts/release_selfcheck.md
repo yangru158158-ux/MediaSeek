@@ -633,6 +633,18 @@
    装机判据:设置区显示「已排除 N 张照片(查看 / 恢复 / 删除)」,点进去是 N 张缩略图;恢复一张后点「完成」→ 几秒的增量归组、
    N 减一;删除一张 → 确认框 → 相册「最近删除」里有它、N 减一。**提醒**:新增 sheet 里的视图用 `@EnvironmentObject` 可以
    (sheet 继承环境,DetailSheet 早已这样用);元组不能当 key path 用(`ForEach(ordered, id: \.ref)`),改成小结构体。
+
+30. **已排除照片的「隐藏」(批191;用户 2026-11-30:「从相册删除,或者别再出现在名单,除非选择恢复,两种方式兼而有之」)**——
+   `face_block` 加 `hidden` 列(启动时 `ALTER TABLE … ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`,旧行照常显示)。
+   `VectorStore.blockedFacePhotoStates()`(ref + 是否隐藏,按照排除先后)、`blockedFacePhotoCount()` 只数显示的、
+   `hiddenFacePhotoCount()`、`hideFacePhoto(_:hidden:)`、`unblockFacePhotos(_:)`(批量);`unblockAllFacePhotos` 与
+   `blockedFacePhotoRefs` 删掉(「全部恢复」改成只恢复列出来的那些——隐藏的没点开就不动)。
+   `ExcludedPhotosView`:每张三个按钮「恢复 / 隐藏(或取消隐藏)/ 删除」,顶部「显示已隐藏的 N 张」(点开后已隐藏的带「已隐藏」角标),
+   隐藏不触发归组(照片照样不参与归组);面板那一行变成「已排除 N 张照片(查看 / 恢复 / 删除),另有 M 张已隐藏」,
+   N 或 M 任一 > 0 就显示。测试:`sim_face_block_test.py` 12 项(旧表补列、隐藏 / 取消隐藏回到原位、隐藏的可恢复、按名单恢复);
+   本地二十套全过;桩类型检查通过;PeopleView -parse 干净。不升盐。
+   装机判据:隐藏一张 → 名单里消失、面板「另有 1 张已隐藏」、不出现「扫描中」;点「显示已隐藏的」能看到它并可恢复 / 取消隐藏。
+   **提醒**:`LazyVGrid` 里没有 `GridRow` / `.gridCellColumns`,整行的内容放在网格外面。
    装机判据:用户把「刚出生的球球」两组各命名一次 → 命名后自动重新归组,diag「同名并组[刚出生的球球] … 用户给它们起了同一个名字,
    整簇并入 15 张」;8 张那组改名「程玉婷」→「同名裁决 按用户命名的锚保留: 程玉婷」、整簇并入;页面多一个「未命名人物的合影」,
    「未命名#a × 未命名#b」的零碎小组消失;汉堡不变(7 张那组)。**提醒**:锚只能取簇自己的照片;给扫描中调 `start()` 的入口
