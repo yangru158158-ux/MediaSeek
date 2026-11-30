@@ -719,22 +719,25 @@ final class SearchEngine {
     }
 
     /// 批180:and: 后面是不是「全是画面词」——至少两个词,每个词都是画面词(与 bareVisualWords 同一判据),
-    /// 且没有性别词。只有这种句子把 and: 交给「且」算法;带人名 / 数字 / 地名 / 性别词的照旧逐词求交
+    /// 且没有性别词。只有这种句子把 and: 交给「且」算法;带人名 / 数字 / 地名 / 性别词的照旧逐词求交。
+    /// 批181 续:单字「男 / 女」算性别词(与「男人 / 女人」同一个判法),and:汽车 男 与 and:汽车 男人 走同一条路
     private func andAllVisualTerms(_ query: String) -> Bool {
         let terms = Self.splitTerms(query)
         guard terms.count >= 2, bareVisualWords(query).count == terms.count else { return false }
         return !terms.contains {
-            QueryUnderstanding.genderContrast(of: $0) != nil || QueryUnderstanding.genderOpposite(of: $0) != nil
+            QueryUnderstanding.genderContrast(of: QueryUnderstanding.visualTerm($0)) != nil
+                || QueryUnderstanding.genderOpposite(of: QueryUnderstanding.visualTerm($0)) != nil
         }
     }
 
     /// 批178:裸搜多词里的画面词——与 searchScoped 判 visualIndexes 同一判据(不含数字、不是地名、
-    /// 不被人名 / 专名闸跳过),只是地名按 barePlace 判、不等地理编码
+    /// 不被人名 / 专名闸跳过),只是地名按 barePlace 判、不等地理编码。
+    /// 批181 续:出来的是「画面概念」,单独的「男 / 女」换成「男人 / 女人」(尾巴照片逐词过线、日志都用它)
     private func bareVisualWords(_ query: String) -> [String] {
         Self.splitTerms(query).filter {
             !Self.containsDigit($0) && QueryUnderstanding.barePlace($0) == nil
                 && !siglipSkipped(QueryUnderstanding.simplified($0))
-        }
+        }.map { QueryUnderstanding.genderAlias(of: QueryUnderstanding.simplified($0)) ?? $0 }
     }
 
     /// 批178:把「语义:」那份(且)与裸搜整句那份合并。依据 = 3 (35) / 3 (36) 的取证表:三句里错的
@@ -896,11 +899,15 @@ final class SearchEngine {
         let simTerms = terms.map { QueryUnderstanding.simplified($0) }
         // 批181(用户 2026-11-30 凌晨):单字「男 / 女」App 不认识(词典未收、不是性别词、标签词集只有自己;
         // 3 (40) 装机「2024 男」画面 0~4 张)。年份被剥成时间筛子后它单独成词,视觉概念按「男人 / 女人」走
-        // (QueryUnderstanding.genderAlias):SigLIP 查询串、性别深潜、对比边距、标签词集都跟着变;
-        // 文字 / 用户标签仍用原词 terms。多词里的「男」不动(and:杨如 男 等走 searchScoped,3 (39) 装机 122
-        // 是好的),所以只在整句只有这一个词时归一
-        let genderAliasTerm = simTerms.count == 1 ? QueryUnderstanding.genderAlias(of: simTerms[0]) : nil
-        let visualTerms = simTerms.filter { !Self.containsDigit($0) }.map { genderAliasTerm ?? $0 }
+        // (QueryUnderstanding.visualTerm):SigLIP 查询串、性别深潜、对比边距、标签词集都跟着变;
+        // 文字 / 用户标签仍用原词 terms。
+        // 批181 续(用户 2026-11-30 上午「改…女与女人一样逻辑一起改」):3 (41) 装机「杨如 男」语义 76 张而
+        // 「杨如 男人」179 张——首版只在整句单独成词时归一,多词里的「男」仍走普通阶梯。现在不论位置一律归一
+        // (交集路径、裸搜多词的整句、and: / or: 的逐词、结果内同规,见 searchScoped / semanticHits / bareVisualWords)
+        let genderAliasTerm = terms.compactMap {
+            QueryUnderstanding.genderAlias(of: QueryUnderstanding.simplified($0))
+        }.first
+        let visualTerms = simTerms.filter { !Self.containsDigit($0) }.map { QueryUnderstanding.genderAlias(of: $0) ?? $0 }
         let concept = visualTerms.isEmpty ? query : visualTerms.joined(separator: " ")
         // 第六十二批:专名词(华研机器人——连续生字符≥2,判据见
         // QueryUnderstanding.isProperNoun)整词只走文字通道。第六十批管住了
@@ -2220,7 +2227,11 @@ final class SearchEngine {
                 && !siglipSkipped(QueryUnderstanding.simplified(t)) {
                 visualIndexes.insert(i)
             }
-            let visualTerms = visualIndexes.sorted().map { terms[$0] }
+            // 批181 续:单独成词的「男 / 女」按「男人 / 女人」走——整句、标签词集都用归一后的词(与「杨如 男人」同一条路);
+            // 3 (41) 装机「杨如 男」语义 76 张而「杨如 男人」179 张,差的就是这里;别的词保持原样,OCR 仍用原词 terms
+            let visualTerms = visualIndexes.sorted().map {
+                QueryUnderstanding.genderAlias(of: QueryUnderstanding.simplified(terms[$0])) ?? terms[$0]
+            }
             if !visualTerms.isEmpty {
                 let phrase = visualTerms.joined(separator: " ")
                 let phraseTokens = QueryUnderstanding.labelTokens(phrase)
@@ -2382,7 +2393,9 @@ final class SearchEngine {
                 // 缺口同规);照片范围不并入(视频侧数据,与下方人名标签同规)
                 // 批146:画面词的帧标签已并入整句命中,这里不再逐词读一遍
                 if !usesPhrase, allowed.contains(.videoFrame), let rows = try? store.allVideoFrameLabels() {
-                    let tokens = QueryUnderstanding.labelTokens(t)
+                    // 批181 续:单独的「男 / 女」按「男人 / 女人」对牌(与 semanticHits 入口同规),别的词原样
+                    let tokens = QueryUnderstanding.labelTokens(
+                        QueryUnderstanding.genderAlias(of: QueryUnderstanding.simplified(t)) ?? t)
                     if !tokens.isEmpty {
                         // 与主管线同通道完全同构(验收拦下初版无界返回):命中数
                         // 降序 + topK 截断——全局 and:/or: 路径 within=nil 时
@@ -2680,7 +2693,11 @@ final class SearchEngine {
         // 第七十二批:繁→简归一(在通道入口自守,调用方无须预处理)——内部
         // 专名闸/词典模板/证件豁免/性别逻辑全按简体键运转,繁体原串会绕过
         // 校准裸嵌入(駕駛證 254 文档噪声实测);幂等,简体词零变化
-        let term = QueryUnderstanding.simplified(rawTerm)
+        // 批181 续:归一之后再做单字「男 / 女」→「男人 / 女人」(QueryUnderstanding.visualTerm)——这里管着
+        // and: / or: 的逐词、裸搜多词的整句、结果内三条路,单字从此走性别深潜(低地板 + 英文对比边距),
+        // 不再是普通阶梯(3 (41) 装机「杨如 男」语义 76 张 vs 「杨如 男人」179 张)。「先得有人 / 中文第二意见」
+        // 两道关仍只在单词径(runMainSearch)
+        let term = QueryUnderstanding.visualTerm(rawTerm)
         // 第七十一批:文件范围早退(与 searchScoped 守卫收窄配套)——文件
         // 只有 Gemma 空间向量,SigLIP 通道无文件数据;此前靠 searchScoped
         // 顶部守卫兜着,守卫删后这里必须自守(顺带免去空 kinds 的 SQL IN())

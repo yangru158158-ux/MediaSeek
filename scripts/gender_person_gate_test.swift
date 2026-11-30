@@ -39,6 +39,14 @@ enum GenderPersonGateTest {
         expect(q.labelTokens("男人").contains("man") && q.labelTokens("男人").contains("male"),
                "「男人」的标签词集能对上 man / male")
 
+        // 2b. visualTerm:把词交给图片模型之前过的一道(繁→简 + 单字归一)——男女对称,别的词只做繁→简。
+        // 用户 2026-11-30 上午:「改…别忘了 女与女人一样逻辑一起改」(3 (41) 装机「杨如 男」语义 76 张 vs「杨如 男人」179 张)
+        expect(q.visualTerm("男") == "男人" && q.visualTerm("女") == "女人",
+               "visualTerm:「男」→「男人」、「女」→「女人」(男女对称)")
+        let others = ["男人", "女人", "美女", "男孩", "女孩", "阳光 沙滩", "2026", "杨如", "駕駛證", "貓", ""]
+        expect(others.allSatisfy { q.visualTerm($0) == q.simplified($0) },
+               "visualTerm:除了单字男 / 女,一律只做繁→简(多字性别词、短语、数字、人名、繁体、空串)")
+
         // 3. 牌里有没有人:切法、大小写、无牌
         expect(q.plateHasPerson("people, adult, structure, conveyance") && q.plateHasPerson("People, Adult")
                && q.plateHasPerson("people,child,clothing,jeans") && q.plateHasPerson("structure,people,adult,wood_processed"),

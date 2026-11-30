@@ -63,7 +63,7 @@ if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_bare_merge_test.exe"
 if errorlevel 1 exit /b 1
 
-echo == Gender-word person gate + second opinion 22 assertions (batch 181, local swiftc) ==
+echo == Gender-word person gate + second opinion 24 assertions (batch 181, local swiftc) ==
 swiftc -O -o "%TEMP%\mediaseek_gender_gate_test.exe" scripts\gender_person_gate_test.swift MediaSeek\Core\QueryUnderstanding.swift MediaSeek\Core\LabelZh.swift MediaSeek\Core\LabelZhExtra.swift
 if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_gender_gate_test.exe"
