@@ -91,8 +91,17 @@ enum PeopleIncrementalTest {
         expect(!PeopleIncremental.sameAlgorithm(snapshotVer: nil, saltModel: "a26-m123")
                && !PeopleIncremental.sameAlgorithm(snapshotVer: "a26-m123", saltModel: ""), "旧快照:没有快照 / 没给算法串 → 不能用")
 
+        // ---- 批194:打开面板时要不要自动归组(用户 3 (55):「你的 55 版没有重新跑」——54 上已并过、数据没变,旧条件都不成立) ----
+        expect(PeopleIncremental.refreshOnOpen(stale: false, legacySnapshot: false, unmerged: 0) == false,
+               "自动归组:新快照、数据没变、没有同名没并到的 → 不跑(每次打开都跑就成了 187 那种「又自动跑了」)")
+        expect(PeopleIncremental.refreshOnOpen(stale: false, legacySnapshot: true, unmerged: 0),
+               "自动归组:旧快照(没有编号)→ 跑(升级后第一次全量,别落到用户第一次移出 / 命名的时候)")
+        expect(PeopleIncremental.refreshOnOpen(stale: true, legacySnapshot: false, unmerged: 0), "自动归组:快照过期 → 跑")
+        expect(PeopleIncremental.refreshOnOpen(stale: false, legacySnapshot: false, unmerged: 2), "自动归组:还有同名没并到的簇 → 跑")
+        expect(PeopleIncremental.refreshOnOpen(stale: true, legacySnapshot: true, unmerged: 1), "自动归组:几个条件同时成立 → 跑")
+
         if failed.isEmpty {
-            print("PASS: 增量归组 \(passed) 项断言全部通过(第一次运行 / 没变全复用 / 两组同名合并 / 并进大簇 / 移出照片 / 簇号挪位 / 拆分 / 对不上 / 排序 / 旧快照能不能用)")
+            print("PASS: 增量归组 \(passed) 项断言全部通过(第一次运行 / 没变全复用 / 两组同名合并 / 并进大簇 / 移出照片 / 簇号挪位 / 拆分 / 对不上 / 排序 / 旧快照能不能用 / 打开面板要不要自动归组)")
         } else {
             print("FAIL: 增量归组 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }

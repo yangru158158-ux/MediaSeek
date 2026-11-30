@@ -92,4 +92,13 @@ enum PeopleIncremental {
         guard let v = snapshotVer, !saltModel.isEmpty else { return false }
         return v == saltModel || v.hasPrefix(saltModel + "-")
     }
+
+    /// 打开面板时要不要自动做一次归组(批194)。三种情形任一成立就要:
+    /// - `stale`:快照过期(人脸数据 / 排除数变了)——先显示旧结果,再增量刷新;
+    /// - `legacySnapshot`:快照是旧的(没有编号)——旧缓存行不沿用,升级后第一次得跑一遍(全量 2~3 分钟);
+    ///   不在打开页面时做掉,就会落到用户第一次移出 / 命名的时候(用户 3 (55):「你的 55 版没有重新跑」);
+    /// - `unmerged > 0`:快照里还有同名却没并到一起的簇(旧版本命名后没并成)。
+    static func refreshOnOpen(stale: Bool, legacySnapshot: Bool, unmerged: Int) -> Bool {
+        stale || legacySnapshot || unmerged > 0
+    }
 }

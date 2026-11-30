@@ -932,15 +932,22 @@ struct PeoplePanel: View {
         // 升级后第一次全量;之后每份快照都带编号
         m.runId = snap.runId ?? PeopleIncremental.legacyRunId
         UserDefaults.standard.removeObject(forKey: "peopleScanRunning")
-        // 批192 / 193:①快照里还有同名却没并到一起的簇(旧版本命名后没并成);②快照已过期(人脸数据 / 排除数变了)
-        // → 马上做一次增量归组,做完才停在最新的结果上;每次启动只做一次,免得并不成时反复触发
+        // 批192 / 193 / 194:打开面板时自动做一次归组,做完才停在最新的结果上;每次启动只做一次,免得并不成时反复触发。
+        // ①快照里还有同名却没并到一起的簇(旧版本命名后没并成);②快照已过期(人脸数据 / 排除数变了);
+        // ③快照是旧的(没有编号):旧缓存行不沿用,升级后第一次得跑一遍(全量 2~3 分钟)。批193 漏了③——
+        //   用户 3 (55) 装上后「没有重新跑」(54 上已经并过、数据也没变,①②都不成立),这一遍会落到他第一次移出 / 命名的时候,
+        //   在「正在增量归组」的盖层下跑 2~3 分钟,像又从头开始
         let unmerged = naming.keepers.filter { $0.value.count > 1 }.sorted { $0.key < $1.key }
-        if (snapStale || !unmerged.isEmpty), !m.autoRefreshedThisLaunch {
+        let legacySnapshot = snap.runId == nil
+        if PeopleIncremental.refreshOnOpen(stale: snapStale, legacySnapshot: legacySnapshot, unmerged: unmerged.count),
+           !m.autoRefreshedThisLaunch {
             m.autoRefreshedThisLaunch = true
             let shown = unmerged.map { "「\($0.key)」簇 \($0.value.sorted().map(String.init).joined(separator: "/"))" }
                 .joined(separator: " ")
-            IndexingCoordinator.DiagLog.shared.event(
-                "人物归组: \(snapStale ? "快照的人脸数据 / 排除数已变" : "快照里还有同名的簇没并到一起")(\(snapStale ? String(snapVer.suffix(24)) : shown))→ 马上增量归组")
+            let why = snapStale ? "快照的人脸数据 / 排除数已变(\(snapVer.suffix(24)))"
+                : legacySnapshot ? "旧快照没有编号,旧缓存行不沿用,升级后第一次全量"
+                : "快照里还有同名的簇没并到一起(\(shown))"
+            IndexingCoordinator.DiagLog.shared.event("人物归组: \(why)→ 马上归组")
             start()
         }
     }
