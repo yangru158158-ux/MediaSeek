@@ -130,6 +130,60 @@ enum FaceKit {
         return (request.results ?? []).filter { $0.boundingBox.width >= minW }
     }
 
+    /// 批182(用户 2026-11-30:「必须有数据支撑,你可以输出更多调试信息」):归组取证的抽检——同一张图走一遍入库
+    /// 同款的三道闸门(detect:宽 ≥64px、|yaw| ≤45°、质量分 ≥0.35),报告每道闸门后还剩几张脸,以及过了尺寸关的
+    /// 每张脸的宽度(占图宽 %)、偏转角(度;-999 = 没有姿态数据)、质量分(-1 = 没有质量值,入库时放行)。
+    /// 两个检测器不加闸门的计数一起给(landmarks = 关键点检测器;rectangles = 数人头检测器 ≥30px):
+    /// 「牌上有人、库里却没脸」的照片是被闸门挡了、还是根本没检出,一眼可辨。只记录,不入库
+    static func gateProbe(cg: CGImage) -> (landmarks: Int, rectangles: Int, afterSize: Int, afterYaw: Int, afterQuality: Int,
+                                           widthsPct: [Int], yawsDeg: [Int], qualities: [Int]) {
+        let request = VNDetectFaceLandmarksRequest()
+        let handler = VNImageRequestHandler(cg: cg, options: [:])
+        do {
+            try handler.perform([request])
+            let all = request.results ?? []
+            let minW = CGFloat(64) / CGFloat(max(cg.width, 1))
+            let sized = all.filter { $0.boundingBox.width >= minW }
+            let yawked = sized.filter { obs in
+                guard let yaw = obs.yaw?.doubleValue else { return true }
+                return abs(yaw) <= 45 * Double.pi / 180
+            }
+            var qualities: [Int] = []
+            var kept = 0
+            if !yawked.isEmpty {
+                let q = VNDetectFaceCaptureQualityRequest()
+                q.inputFaceObservations = yawked
+                if (try? handler.perform([q])) != nil, let scored = q.results {
+                    func sameBox(_ a: CGRect, _ b: CGRect) -> Bool {
+                        abs(a.minX - b.minX) < 1e-4 && abs(a.minY - b.minY) < 1e-4
+                            && abs(a.width - b.width) < 1e-4 && abs(a.height - b.height) < 1e-4
+                    }
+                    for obs in yawked {
+                        if let so = scored.first(where: { sameBox($0.boundingBox, obs.boundingBox) }),
+                           let v = so.faceCaptureQuality as? Float {
+                            qualities.append(Int((v * 100).rounded()))
+                            if v >= 0.35 { kept += 1 }
+                        } else {
+                            qualities.append(-1)   // 没匹配到质量值:入库时放行(detect 同规)
+                            kept += 1
+                        }
+                    }
+                } else {
+                    kept = yawked.count   // 质量请求失败:入库时保守放行(detect 同规)
+                }
+            }
+            let widths = sized.map { Int(($0.boundingBox.width * 100).rounded()) }
+            let yaws = sized.map { obs in
+                obs.yaw.map { Int(($0.doubleValue * 180 / Double.pi).rounded()) } ?? -999
+            }
+            return (landmarks: all.count, rectangles: detectFaceRectangles(cg: cg, minFacePx: 30).count,
+                    afterSize: sized.count, afterYaw: yawked.count, afterQuality: min(kept, 8),
+                    widthsPct: widths, yawsDeg: yaws, qualities: qualities)
+        } catch {
+            return (0, 0, 0, 0, 0, [], [], [])
+        }
+    }
+
     /// 复检脸检测双通道并集:rectangles(数人头检测器)+ landmarks(关键点
     /// 检测器),IoU>0.5 去重、保留带 landmarks 的观测;rectangles-only 的脸
     /// 走 alignedFace 的无关键点退化对齐(外接框 1.4 倍中心方形)。返回并集

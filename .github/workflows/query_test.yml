@@ -24,6 +24,8 @@ on:
       - "MediaSeek/Core/BareMergeScale.swift"
       - "scripts/bare_merge_scale_test.swift"
       - "scripts/gender_person_gate_test.swift"
+      - "MediaSeek/Core/PeopleDiagnostics.swift"
+      - "scripts/people_diagnostics_test.swift"
       - ".github/workflows/query_test.yml"
   push:
     branches: [main]
@@ -45,6 +47,8 @@ on:
       - "MediaSeek/Core/BareMergeScale.swift"
       - "scripts/bare_merge_scale_test.swift"
       - "scripts/gender_person_gate_test.swift"
+      - "MediaSeek/Core/PeopleDiagnostics.swift"
+      - "scripts/people_diagnostics_test.swift"
       - ".github/workflows/query_test.yml"
 
 jobs:
@@ -124,3 +128,13 @@ jobs:
             MediaSeek/Core/LabelZh.swift MediaSeek/Core/LabelZhExtra.swift \
             scripts/gender_person_gate_test.swift -o /tmp/gendergate
           /tmp/gendergate
+
+      # 批182(人物归组取证,只记录):归组跑完后的计数 / 落单分档 / 每个人物的相似度分布 / 标签外 / 零脸 / 三张表——
+      # 只依赖 Foundation。合成数据复现审查里实验证实的情形:同一个人的难认照(对平均脸 0.39,够不着吸收线 0.43)
+      # 不在任何簇里;带标签却不在本人簇里的照片对本人多像也要记下来(定线靠它)
+      - name: 编译并运行人物归组取证断言(批182)
+        run: |
+          swiftc -O MediaSeek/Core/PeopleDiagnostics.swift \
+            MediaSeek/Core/QueryUnderstanding.swift MediaSeek/Core/LabelZh.swift \
+            MediaSeek/Core/LabelZhExtra.swift scripts/people_diagnostics_test.swift -o /tmp/peoplediag
+          /tmp/peoplediag

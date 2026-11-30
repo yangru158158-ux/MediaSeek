@@ -1110,6 +1110,30 @@ struct PeoplePanel: View {
                     nameScope[ci] = Array(clusterRefSets[ci] ?? []).sorted()
                 }
                 let names = Self.deriveNames(personRefs: nameScope, tags: tagMap)
+
+                // 批182(用户 2026-11-30:「必须有数据支撑,你可以输出更多调试信息」):归组取证——只记录,不改任何结果。
+                // 三张表(脸 / 人 / 零脸)写进「文件」App → 智搜,diag 留「归组取证[…]」摘要行:有多少脸不在任何簇里
+                // (连「不确定人物」也没进)、每个人物的脸彼此最不像到多少、带标签却不在本人簇里的照片对本人多像、
+                // 牌上有人而库里没脸的照片有多少。零脸照片的抽检放结果出来之后的后台任务里(见本任务末尾)。写盘失败不影响归组
+                var zeroFaceSample: [String] = []
+                do {
+                    var plates: [String: String] = [:]
+                    for r in (try? store.allPhotoLabels()) ?? [] where plates[r.refKey] == nil {
+                        plates[r.refKey] = r.title
+                    }
+                    let report = PeopleDiagnostics.make(PeopleDiagnostics.Input(
+                        keys: data.keys, refs: data.refs, flat: data.flat, dim: data.dim,
+                        clusters: scored, persons: persons, names: names,
+                        tagsByRef: store.userTagsForRefs(Array(Set(data.refs))), plates: plates,
+                        rawGrouped: groupedIdx, personMinPhotos: personMinPhotos,
+                        absorbLine: link - 0.03, modelBytes: UserDefaults.standard.integer(forKey: "faceModelSize")))
+                    for line in report.lines { IndexingCoordinator.DiagLog.shared.event(line) }
+                    if let written = try? PeopleDiagnostics.write(report), !written.isEmpty {
+                        IndexingCoordinator.DiagLog.shared.event(
+                            "归组取证[表] 已写 \(written.count) 张(文件 App → 智搜): \(written.joined(separator: " "))")
+                    }
+                    zeroFaceSample = report.zeroFaceSample
+                }
                 var outGroups: [ComboGroup] = []
                 for (i, o) in ordered.enumerated() {
                     // PHAsset 取回整体为空(授权降级/图库瞬断)时不能把全部结果
@@ -1182,6 +1206,44 @@ struct PeoplePanel: View {
                             msg = msg.map { $0 + "\n" + w } ?? w
                         }
                         if let msg { app.notify(msg) }
+                    }
+                }
+                // 批182:零脸照片抽检(只记录)——牌上有人、库里却一张脸都没有的照片,重新走一遍入库同款的三道闸门
+                // (FaceKit.gateProbe,分辨率与入库同级),看是被闸门挡了还是根本没检出。结果已经显示出来之后才做,
+                // 不拖慢归组;带名字标签的排最前,最多 200 张;每张取图 + 两次检测约 0.2 秒
+                let sampleRefs = zeroFaceSample
+                if !sampleRefs.isEmpty {
+                    let sampleMaxPixel = IndexingCoordinator.ocrMaxPixel
+                    Task.detached(priority: .utility) {
+                        var fetchedSample: [String: PHAsset] = [:]
+                        PHAsset.fetchAssets(withLocalIdentifiers: sampleRefs, options: nil)
+                            .enumerateObjects { a, _, _ in fetchedSample[a.localIdentifier] = a }
+                        let assets = fetchedSample
+                        func work(_ ref: String) async -> PeopleDiagnostics.SampleRow? {
+                            guard let a = assets[ref] else { return nil }
+                            var img: CGImage? = try? await photoLib.image(for: a, maxPixel: sampleMaxPixel)
+                            if img == nil {
+                                try? await Task.sleep(nanoseconds: 600_000_000)   // iCloud 未下载的重试一次(recoverCompanions 同规)
+                                img = try? await photoLib.image(for: a, maxPixel: sampleMaxPixel)
+                            }
+                            guard let img else { return nil }
+                            return autoreleasepool { () -> PeopleDiagnostics.SampleRow in
+                                let p = FaceKit.gateProbe(cg: img)
+                                return PeopleDiagnostics.SampleRow(
+                                    ref: ref, landmarks: p.landmarks, rectangles: p.rectangles,
+                                    afterSize: p.afterSize, afterYaw: p.afterYaw, afterQuality: p.afterQuality,
+                                    widthsPct: p.widthsPct, yawsDeg: p.yawsDeg, qualities: p.qualities)
+                            }
+                        }
+                        var rows: [PeopleDiagnostics.SampleRow] = []
+                        for ref in sampleRefs {
+                            if let row = await work(ref) { rows.append(row) }
+                        }
+                        let (lines, tsv) = PeopleDiagnostics.sampleReport(rows, total: sampleRefs.count)
+                        for line in lines { IndexingCoordinator.DiagLog.shared.event(line) }
+                        if (try? PeopleDiagnostics.writeSample(tsv)) != nil {
+                            IndexingCoordinator.DiagLog.shared.event("归组取证[表] 已写 归组取证-补检.tsv(\(rows.count) 张)")
+                        }
                     }
                 }
             } catch {
