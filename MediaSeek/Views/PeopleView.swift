@@ -97,6 +97,8 @@ struct PeoplePanel: View {
     @State private var showingSmall = false
     @State private var confirmClearTags = false
     @State private var blockedCount = 0
+    /// 「已排除照片」页(批190)
+    @State private var showingExcluded = false
 
     // 精确档固定参数(153 用户定稿:去掉三档,只要精确;拿不准一律进不确定组)。
     // r50 ArcFace 尺度,CI 真实照片实测:同人最低 0.484、跨人最高 0.162,
@@ -170,6 +172,16 @@ struct PeoplePanel: View {
             } message: {
                 Text("删除现有的人物命名(分组结构不受影响,组名全部变回「未命名」);确认单人分组无误后再重新命名")
             }
+            // 批190(用户 2026-11-30:「16 张做一个入口支持恢复或者删除」):已排除的照片能看、能单张恢复 / 删除。
+            // 在这一页里恢复过的,关掉它时做一次增量归组(照片回到聚类里,相关的簇重算)
+            .sheet(isPresented: $showingExcluded) {
+                ExcludedPhotosView(
+                    onRestored: {
+                        blockedCount = app.store.blockedFacePhotoCount()
+                        start()
+                    },
+                    onChanged: { blockedCount = app.store.blockedFacePhotoCount() })
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
@@ -207,10 +219,10 @@ struct PeoplePanel: View {
             .disabled(m.scanning || faceTotal < 2 || app.models.state(for: .face) != .ready)
             if blockedCount > 0 {
                 Button {
-                    restoreBlocked()
+                    showingExcluded = true
                 } label: {
-                    Label("恢复 \(blockedCount) 张已排除照片(重新参与归组)",
-                          systemImage: "arrow.uturn.backward")
+                    Label("已排除 \(blockedCount) 张照片(查看 / 恢复 / 删除)",
+                          systemImage: "tray")
                 }
             }
             Button(role: .destructive) {
@@ -218,7 +230,7 @@ struct PeoplePanel: View {
             } label: {
                 Label("清除全部人名标签", systemImage: "tag.slash")
             }
-            Text("合影会自动补认同行者:认得出的进组合组,认不出的进「与某人 与其他人」,纯单人照留在单人组。组内可排除错误照片;命名后搜索名字即命中全部照片。")
+            Text("合影会自动补认同行者:认得出的进组合组,认不出的进「与某人 与其他人」,纯单人照留在单人组。组内可排除错误照片;命名后搜索名字即命中全部照片。移出的照片在「已排除的照片」里可以查看、恢复或删除。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
     }
@@ -344,18 +356,6 @@ struct PeoplePanel: View {
             PeopleNaming.clearAnchors()
             m.personNames = [:]
             app.notify("已清除全部人名标签;确认单人分组无误后,再逐组重新命名")
-        } catch {
-            app.fail(error)
-        }
-    }
-
-    /// 恢复全部被排除的照片:重新参与归组并立即重扫(照片要重新聚类,这里必须归组)
-    private func restoreBlocked() {
-        do {
-            try app.store.unblockAllFacePhotos()
-            blockedCount = 0
-            app.notify("已恢复全部被排除的照片,重新归组中")
-            start()
         } catch {
             app.fail(error)
         }
@@ -1746,6 +1746,182 @@ struct ClusterDetailView: View {
                 }
             } catch {
                 await MainActor.run { applying = false; app.fail(error) }
+            }
+        }
+    }
+}
+
+/// 「已排除的照片」(批190;用户 2026-11-30:「16 张做一个入口支持恢复或者删除」)。
+/// 以前只有一行「恢复 N 张已排除照片(重新参与归组)」——一键全部放回的按钮,看不到是哪些照片,
+/// 用户「它进不去」。这里按排除的先后列出每张照片:点缩略图看大图;每张可以「恢复」(重新参与归组)
+/// 或「删除」(从系统相册删除,进「最近删除」保留 30 天);也可以全部恢复。
+/// 恢复过的照片在关掉这一页时做一次增量归组(照片回到聚类里,相关的簇重算,几秒钟)
+struct ExcludedPhotosView: View {
+    /// 关掉这一页时若恢复过照片 → 父级马上增量归组
+    var onRestored: (() -> Void)?
+    /// 名单变了 → 父级刷新「已排除 N 张」的个数
+    var onChanged: (() -> Void)?
+    @EnvironmentObject var app: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var refs: [String] = []
+    @State private var assets: [String: PHAsset] = [:]
+    @State private var restoredAny = false
+    @State private var busy = false
+    @State private var pendingDelete: String?
+    @State private var selectedHit: DisplayHit?
+
+    private let columns = [GridItem(.adaptive(minimum: 120), spacing: 12)]
+    private static let dateFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f
+    }()
+
+    private struct Item {
+        var ref: String
+        var asset: PHAsset
+    }
+
+    /// 相册里还找得到的已排除照片(按照排除的先后)
+    private var ordered: [Item] {
+        refs.compactMap { r in assets[r].map { Item(ref: r, asset: $0) } }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if ordered.isEmpty {
+                    ContentUnavailableView("没有已排除的照片", systemImage: "tray",
+                                            description: Text("在人物归组里移出的照片会出现在这里"))
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: columns, spacing: 16) {
+                            ForEach(ordered, id: \.ref) { item in
+                                VStack(spacing: 6) {
+                                    AssetThumbView(asset: item.asset, pixel: 240)
+                                        .frame(height: 120)
+                                        .clipped()
+                                        .cornerRadius(8)
+                                        .onTapGesture { selectedHit = hit(item) }
+                                    Text(item.asset.creationDate.map { Self.dateFmt.string(from: $0) } ?? "日期未知")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    HStack(spacing: 18) {
+                                        Button("恢复") { restore(item.ref) }
+                                        Button(role: .destructive) { pendingDelete = item.ref } label: { Text("删除") }
+                                    }
+                                    .font(.footnote)
+                                    .disabled(busy)
+                                }
+                            }
+                        }
+                        .padding(14)
+                    }
+                }
+            }
+            .navigationTitle("已排除的照片")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    if !ordered.isEmpty {
+                        Button("全部恢复") { restoreAll() }
+                            .disabled(busy)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .confirmationDialog("从相册删除这张照片?", isPresented: Binding(
+                get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+                                titleVisibility: .visible) {
+                Button("删除(进「最近删除」,保留 30 天)", role: .destructive) {
+                    if let r = pendingDelete { deletePhoto(r) }
+                }
+                Button("取消", role: .cancel) { pendingDelete = nil }
+            } message: {
+                Text("只想让它重新参与归组请用「恢复」。删除后这张照片不再参与归组,索引里的内容一并清掉")
+            }
+            .sheet(item: $selectedHit) { hit in DetailSheet(hit: hit) }
+            .onAppear(perform: reload)
+            .onDisappear {
+                // 恢复过照片才归组;只触发一次
+                if restoredAny {
+                    restoredAny = false
+                    onRestored?()
+                }
+            }
+        }
+    }
+
+    private func hit(_ item: Item) -> DisplayHit {
+        DisplayHit(id: "excluded-\(item.ref)", refKey: item.ref, target: .asset(item.asset), kind: .photo,
+                   title: "已排除的照片", score: 1, date: item.asset.creationDate, color: nil)
+    }
+
+    private func reload() {
+        let all = app.store.blockedFacePhotoRefs()
+        let fetch = PHAsset.fetchAssets(withLocalIdentifiers: all, options: nil)
+        var map: [String: PHAsset] = [:]
+        fetch.enumerateObjects { a, _, _ in map[a.localIdentifier] = a }
+        // 相册里已经不存在的(在别处删过):排除行顺手清掉,不再占个数
+        let dead = all.filter { map[$0] == nil }
+        for r in dead { try? app.store.unblockFacePhoto(r) }
+        refs = all.filter { map[$0] != nil }
+        assets = map
+        if !dead.isEmpty {
+            IndexingCoordinator.DiagLog.shared.event("人物归组: 已排除的照片里有 \(dead.count) 张相册中已不存在,排除行已清掉")
+            onChanged?()
+        }
+    }
+
+    private func restore(_ ref: String) {
+        do {
+            try app.store.unblockFacePhoto(ref)
+            refs.removeAll { $0 == ref }
+            restoredAny = true
+            onChanged?()
+            IndexingCoordinator.DiagLog.shared.event(
+                "人物归组: 恢复 1 张已排除的照片(\(String(ref.prefix(8))))→ 关掉「已排除的照片」时增量归组")
+        } catch {
+            app.fail(error)
+        }
+    }
+
+    private func restoreAll() {
+        let n = ordered.count
+        do {
+            try app.store.unblockAllFacePhotos()
+            restoredAny = true
+            refs = []
+            onChanged?()
+            IndexingCoordinator.DiagLog.shared.event("人物归组: 全部恢复 \(n) 张已排除的照片 → 关掉「已排除的照片」时增量归组")
+        } catch {
+            app.fail(error)
+        }
+    }
+
+    private func deletePhoto(_ ref: String) {
+        pendingDelete = nil
+        busy = true
+        Task {
+            do {
+                let fetch = PHAsset.fetchAssets(withLocalIdentifiers: [ref], options: nil)
+                if fetch.count > 0 {
+                    try await PHPhotoLibrary.shared().performChanges {
+                        PHAssetChangeRequest.deleteAssets(fetch as NSFastEnumeration)
+                    }
+                }
+                try? app.store.removeEverythingForRef(ref)
+                try? app.store.unblockFacePhoto(ref)
+                await MainActor.run {
+                    refs.removeAll { $0 == ref }
+                    busy = false
+                    onChanged?()
+                    app.notify("已删除 1 张照片(「最近删除」里保留 30 天)")
+                }
+            } catch {
+                await MainActor.run { busy = false; app.fail(error) }
             }
         }
     }

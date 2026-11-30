@@ -139,3 +139,7 @@ if errorlevel 1 exit /b 1
 echo == Recovery cache rename SQL simulation (batch 189, Python sqlite3) ==
 python scripts\sim_recover_cache_test.py
 if errorlevel 1 exit /b 1
+
+echo == Excluded photos SQL simulation (batch 190, Python sqlite3) ==
+python scripts\sim_face_block_test.py
+if errorlevel 1 exit /b 1

@@ -909,6 +909,11 @@ final class VectorStore {
         defer { sqlite3_finalize(stmt3) }
         sqlite3_bind_text(stmt3, 1, refKey, -1, Self.transient)
         sqlite3_step(stmt3)
+        // 批190:排除行一并清掉——照片从相册删了以后,不该还挂在「已排除照片」里占个数
+        let stmt4 = try prepare("DELETE FROM face_block WHERE ref_key = ?")
+        defer { sqlite3_finalize(stmt4) }
+        sqlite3_bind_text(stmt4, 1, refKey, -1, Self.transient)
+        sqlite3_step(stmt4)
     } }
 
     func deleteUserTag(refKey: String, tag: String) throws { try serialized {
@@ -1507,6 +1512,26 @@ final class VectorStore {
         let stmt = try prepare("DELETE FROM face_block")
         defer { sqlite3_finalize(stmt) }
         sqlite3_step(stmt)
+    } }
+
+    /// 已排除的照片,按照排除的先后(批190「已排除照片」入口:以前只有一行「恢复 N 张」的一键按钮,
+    /// 看不到是哪些照片;用户 2026-11-30:「16 张做一个入口支持恢复或者删除」)
+    func blockedFacePhotoRefs() -> [String] { try serialized {
+        guard let db, let stmt = try? prepare("SELECT ref_key FROM face_block ORDER BY rowid") else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var out: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let c = sqlite3_column_text(stmt, 0) { out.append(String(cString: c)) }
+        }
+        return out
+    } }
+
+    /// 恢复一张被排除的照片(重新参与归组;归组由调用方触发)
+    func unblockFacePhoto(_ refKey: String) throws { try serialized {
+        let stmt = try prepare("DELETE FROM face_block WHERE ref_key = ?")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, refKey, -1, Self.transient)
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw MSError("恢复已排除的照片失败") }
     } }
 
     /// 批量取照片的已有用户标签(人物归组展示组名用),IN 列表分片绑定
