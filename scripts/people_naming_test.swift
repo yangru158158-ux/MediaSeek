@@ -116,8 +116,11 @@ enum PeopleNamingTest {
         // 「未命名#14」:这一组里 9 张(命名时打过标签),簇里另有 12 张和别的人合影(归在别人的组里,没打标签)
         // → 票选 9/21 过不了半,名字推不出来;锚记的是这 9 张
         let shown = (1...9).map { "S\($0)" }
-        let all14 = Set(shown + (1...12).map { "H\($0)" })
-        let viaAnchor = PeopleNaming.withAnchoredNames([0: "程玉婷"], photoSets: [0: bigSet, 14: all14], anchors: ["程玉婷": [shown]])
+        let hidden = (1...12).map { "H\($0)" }
+        let all14 = Set(shown + hidden)
+        var tags14 = [String: [String]]()
+        for r in shown { tags14[r] = ["程玉婷"] }
+        let viaAnchor = PeopleNaming.withAnchoredNames([0: "程玉婷"], photoSets: [0: bigSet, 14: all14], tags: tags14, anchors: ["程玉婷": [shown]])
         expect(viaAnchor.names == [0: "程玉婷", 14: "程玉婷"] && viaAnchor.applied.count == 1 && viaAnchor.applied[0].cluster == 14
                && viaAnchor.applied[0].name == "程玉婷" && viaAnchor.conflicts.isEmpty,
                "按锚认定:票选没推出名字,盖住用户命名的锚就算这个名字")
@@ -125,22 +128,30 @@ enum PeopleNamingTest {
         let merge14 = PeopleNaming.resolveNames(names: viaAnchor.names, photoSets: [0: bigSet, 14: all14], anchors: ["程玉婷": [shown]])
         expect(merge14.kept == [0: "程玉婷", 14: "程玉婷"] && merge14.dropped.isEmpty && merge14.keepers == ["程玉婷": [0, 14]] && merge14.reps == ["程玉婷": 0],
                "按锚认定之后:14 并进主体,不改回未命名")
-        // 票选是别的名字(归组后自动补的「杨如」),锚是用户亲自起的「程玉婷」→ 以锚为准
-        let otherName = PeopleNaming.withAnchoredNames([14: "杨如"], photoSets: [14: all14], anchors: ["程玉婷": [shown]])
-        expect(otherName.names == [14: "程玉婷"] && otherName.applied.map(\.cluster) == [14], "按锚认定:票选是别的名字时也以用户亲自起的为准")
+        // 票选是别的名字(归组后自动补的「杨如」,12 张),锚是用户亲自起的「程玉婷」(9 张带标签)→ 以锚为准
+        var mixed = tags14
+        for r in hidden { mixed[r] = ["杨如"] }
+        let otherName = PeopleNaming.withAnchoredNames([14: "杨如"], photoSets: [14: all14], tags: mixed, anchors: ["程玉婷": [shown]])
+        expect(otherName.names == [14: "程玉婷"] && otherName.applied.count == 1, "按锚认定:票选是别的名字时也以用户亲自起的为准")
+        // 旧锚不算数:给合并后的组改名时旧标签已从照片上删掉——簇盖住旧名字的锚、但一张照片都不带旧名字 → 不认定,照票选
+        let renamed = PeopleNaming.withAnchoredNames([14: "新名"], photoSets: [14: all14], tags: [:], anchors: ["旧名": [shown]])
+        expect(renamed.names == [14: "新名"] && renamed.applied.isEmpty && renamed.conflicts.isEmpty,
+               "按锚认定:没有标签的旧锚不作数(改名后小组不会带着旧名字回来)")
         // 盖不到锚的一半 → 不认定
         let wide = shown + (1...11).map { "Z\($0)" }      // 锚 20 张,簇里只有 9 张
-        let notOwned = PeopleNaming.withAnchoredNames([:], photoSets: [14: all14], anchors: ["程玉婷": [wide]])
+        let notOwned = PeopleNaming.withAnchoredNames([:], photoSets: [14: all14], tags: tags14, anchors: ["程玉婷": [wide]])
         expect(notOwned.names.isEmpty && notOwned.applied.isEmpty, "按锚认定:盖不到一半不算")
-        // 一个簇同时盖住两个名字的锚 → 不裁决,照票选,记冲突
-        let both = PeopleNaming.withAnchoredNames([14: "杨如"], photoSets: [14: all14], anchors: ["甲": [shown], "乙": [shown]])
+        // 一个簇同时盖住两个名字的锚(都带标签)→ 不裁决,照票选,记冲突
+        var twoNames = tags14
+        twoNames["S1", default: []] += ["甲", "乙"]
+        let both = PeopleNaming.withAnchoredNames([14: "杨如"], photoSets: [14: all14], tags: twoNames, anchors: ["甲": [shown], "乙": [shown]])
         expect(both.names == [14: "杨如"] && both.applied.isEmpty && both.conflicts.map(\.cluster) == [14] && both.conflicts[0].names == ["乙", "甲"],
                "按锚认定:两个名字的锚都盖住 → 不裁决、照票选")
         // 票选本来就一致:名字不变,applied 仍记(调用方据此过滤出「靠锚才认定的」)
-        let same = PeopleNaming.withAnchoredNames([14: "程玉婷"], photoSets: [14: all14], anchors: ["程玉婷": [shown]])
+        let same = PeopleNaming.withAnchoredNames([14: "程玉婷"], photoSets: [14: all14], tags: tags14, anchors: ["程玉婷": [shown]])
         expect(same.names == [14: "程玉婷"] && same.applied.map(\.cluster) == [14], "按锚认定:票选一致时名字不变")
         // 没有锚 / 空照片集:原样返回
-        let noAnchors = PeopleNaming.withAnchoredNames([0: "程玉婷"], photoSets: [0: bigSet, 3: Set<String>()], anchors: [:])
+        let noAnchors = PeopleNaming.withAnchoredNames([0: "程玉婷"], photoSets: [0: bigSet, 3: Set<String>()], tags: tags14, anchors: [:])
         expect(noAnchors.names == [0: "程玉婷"] && noAnchors.applied.isEmpty, "按锚认定:没有锚时原样返回")
 
         if failed.isEmpty {

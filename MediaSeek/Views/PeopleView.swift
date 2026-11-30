@@ -931,7 +931,7 @@ struct PeoplePanel: View {
                                     anchors: [String: [[String]]])
         -> (names: [Int: String], byAnchor: [(cluster: Int, name: String)]) {
         let voted = deriveNames(personRefs: personRefs, tags: tags)
-        let fixed = PeopleNaming.withAnchoredNames(voted, photoSets: personRefs.mapValues { Set($0) }, anchors: anchors)
+        let fixed = PeopleNaming.withAnchoredNames(voted, photoSets: personRefs.mapValues { Set($0) }, tags: tags, anchors: anchors)
         return (fixed.names, fixed.applied.filter { voted[$0.cluster] != $0.name })
     }
 

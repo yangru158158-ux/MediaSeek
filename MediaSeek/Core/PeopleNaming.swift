@@ -151,19 +151,24 @@ enum PeopleNaming {
     /// 「未命名人物的合影」里,既不在这一组里、也没被打上标签。这种簇票数永远过不了半,名字推不出来,
     /// 锚也就轮不到出场(`resolveNames` 只在已经推出这个名字的簇之间裁决主人):3 (50) 上用户两次给
     /// 「未命名#14」命名「程玉婷」,日志写「两组是同一个人,马上增量归组」,那一轮的同名并组里却没有第 14 簇。
-    /// 这里把锚提前:簇盖住某个名字的锚一半以上(与 `owns` 同一定义)= 用户亲自给这个簇起过这个名字,
-    /// 直接算这个名字的认领者(票选是别的名字时也以锚为准——照片上的名字标签多半是归组后自动补的)。
-    /// 一个簇同时盖住两个不同名字的锚时不裁决(照票选),记在 `conflicts` 里给 diag 用。
+    /// 这里把锚提前:簇盖住某个名字的锚一半以上(与 `owns` 同一定义)、**且簇里至少有一张照片带着这个名字的标签**
+    ///(用户命名时一定写过标签)= 用户亲自给这个簇起过这个名字,直接算这个名字的认领者;票选是别的名字时也以锚为准
+    ///(照片上的名字标签多半是归组后自动补的,锚 + 标签同时成立才是用户亲手写的)。
+    /// 「至少一票」是为了挡住旧锚:给合并后的组改名时,旧标签从所有照片上删掉了,可小组那份旧锚可能删不干净
+    ///(`removed` 按 60 个样本比对)——没有标签的旧锚不再作数,免得改名后小组带着旧名字又冒出来。
+    /// 一个簇同时盖住两个不同名字的锚(都带标签)时不裁决(照票选),记在 `conflicts` 里给 diag 用。
     static func withAnchoredNames(_ names: [Int: String], photoSets: [Int: Set<String>],
-                                  anchors: [String: [[String]]]) -> AnchorNaming {
+                                  tags: [String: [String]], anchors: [String: [[String]]]) -> AnchorNaming {
         var out = names
         var applied: [(cluster: Int, name: String)] = []
         var conflicts: [(cluster: Int, names: [String])] = []
         for ci in photoSets.keys.sorted() {
             guard let photos = photoSets[ci], !photos.isEmpty else { continue }
+            var votes: [String: Int] = [:]
+            for r in photos { for t in tags[r] ?? [] { votes[t, default: 0] += 1 } }
             var owned = Set<String>()
             for (name, list) in anchors where !name.isEmpty && !list.isEmpty {
-                if owns(photos, name: name, anchors: anchors) { owned.insert(name) }
+                if (votes[name] ?? 0) >= 1, owns(photos, name: name, anchors: anchors) { owned.insert(name) }
             }
             if owned.count == 1, let n = owned.first {
                 out[ci] = n
