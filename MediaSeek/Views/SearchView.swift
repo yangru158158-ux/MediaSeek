@@ -112,7 +112,10 @@ struct SearchView: View {
                 DuplicateScanView()
             }
             .sheet(isPresented: $showPeople) {
+                // 批200:这一页只能用「关闭」按钮关——往下一滑就把弹层关掉了(用户报「归组页自己退出、要二次进入」;
+                // 日志里 13:35:33 那次「关闭」前面没有「用户点「关闭」」),里面有归组在跑时更不该滑掉
                 PeopleView()
+                    .interactiveDismissDisabled(true)
             }
             .alert("批量标注", isPresented: $showTagAlert) {
                 TextField("标签内容(如:程小姐)", text: $batchTagText)

@@ -330,4 +330,51 @@ enum PeopleNaming {
         let unknown = targets.filter { !known.contains($0) }
         return (targets, unknown)
     }
+
+    // MARK: - 打错字的提醒(批200)
+
+    /// 用户打的名字不在人物名单里、却跟其中某个很像(多半是打错字)→ 返回那个名字;完全一样的不算。
+    /// 用户 2026-12-01:「如果用户命名系统已经有类似名,可以提醒啦、可能用户输错名字了」。
+    /// 像 = 去掉空白之后编辑距离 ≤ 1;两边都 ≥ 5 个字时 ≤ 2。几个都像取最近的,一样近取字典序小的
+    static func closeMatch(_ input: String, among names: [String]) -> String? {
+        let a = squeeze(input)
+        guard !a.isEmpty else { return nil }
+        var best: (name: String, d: Int)?
+        for n in names {
+            let b = squeeze(n)
+            guard !b.isEmpty, b != a else { continue }
+            let d = editDistance(a, b)
+            let allowed = min(a.count, b.count) >= 5 ? 2 : 1
+            guard d <= allowed else { continue }
+            if let cur = best {
+                if d < cur.d || (d == cur.d && n < cur.name) { best = (n, d) }
+            } else {
+                best = (n, d)
+            }
+        }
+        return best?.name
+    }
+
+    /// 去掉首尾与中间的空白
+    static func squeeze(_ s: String) -> String {
+        s.trimmingCharacters(in: .whitespacesAndNewlines).filter { !$0.isWhitespace }
+    }
+
+    /// 编辑距离(Levenshtein),按字符算
+    static func editDistance(_ a: String, _ b: String) -> Int {
+        let x = Array(a), y = Array(b)
+        if x.isEmpty { return y.count }
+        if y.isEmpty { return x.count }
+        var prev = Array(0...y.count)
+        var cur = [Int](repeating: 0, count: y.count + 1)
+        for i in 1...x.count {
+            cur[0] = i
+            for j in 1...y.count {
+                let cost = x[i - 1] == y[j - 1] ? 0 : 1
+                cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            }
+            swap(&prev, &cur)
+        }
+        return prev[y.count]
+    }
 }

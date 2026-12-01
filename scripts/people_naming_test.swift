@@ -182,6 +182,21 @@ enum PeopleNamingTest {
         let emptyTarget = PeopleNaming.assignmentTargets("   ", known: known)
         expect(emptyTarget.targets.isEmpty && emptyTarget.unknown.isEmpty, "指定:什么都没写 → 空")
 
+        // ---- 批200:打错字的提醒(用户:「可能用户输错名字了」) ----
+        expect(PeopleNaming.closeMatch("刚出生的球秋", among: ["刚出生的球球", "程玉婷"]) == "刚出生的球球",
+               "打错字:差一个字 → 提醒是不是「刚出生的球球」")
+        expect(PeopleNaming.closeMatch("程玉停", among: ["程玉婷", "杨如"]) == "程玉婷"
+               && PeopleNaming.closeMatch(" 杨如 ", among: ["杨如", "青青"]) == nil,
+               "打错字:差一个字 → 提醒;只差空格 = 同一个名字,不提醒")
+        expect(PeopleNaming.closeMatch("球球", among: ["球球", "程玉婷"]) == nil
+               && PeopleNaming.closeMatch("汉堡", among: ["程玉婷", "杨如", "青青"]) == nil,
+               "打错字:完全一样的不提醒;完全不像的新名字不提醒")
+        expect(PeopleNaming.closeMatch("刚出生的球球球球", among: ["刚出生的球球"]) == "刚出生的球球"
+               && PeopleNaming.closeMatch("青青青", among: ["青青", "青青青青"]) == "青青",
+               "打错字:长名字差两个字也算;一样近取字典序小的")
+        expect(PeopleNaming.editDistance("程玉婷", "程玉停") == 1 && PeopleNaming.editDistance("", "ab") == 2
+               && PeopleNaming.editDistance("abc", "abc") == 0, "编辑距离:替换 / 空串 / 相同")
+
         // ---- 批193:去锚 / 改名搬锚:按完整照片集合比对 ----
         // 以前按 60 个样本比对:大组(上千张)里夹着的小组锚(几张)一张都碰不到 → 改名时旧名字下删不干净,
         // 新名字下又只有大组自己的样本、小组盖不住 → 下一轮小组裂出来,名字丢了
