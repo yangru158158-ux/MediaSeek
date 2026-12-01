@@ -44,7 +44,10 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("资料库")
-            .onAppear(perform: refresh)
+            .onAppear {
+                IndexingCoordinator.DiagLog.shared.event("资料库页: 打开(已索引照片数 \(app.indexing.indexedPhotoCount))")
+                refresh()
+            }
             .onChange(of: app.indexing.phase) { _ in refresh() }
             // 批86:两个 fileImporter 叠挂=后者占掉唯一呈现位,先挂的「选择
             // 文件」点了没反应(只有「导入文件夹」能用,234 装机)。合并为
@@ -104,7 +107,8 @@ struct LibraryView: View {
         // 模型装了但还在加载(冷启动头十几秒、导入模型包后):②写「加载中」,别指路去下载
         let modelsLoading = !modelsReady
             && (app.models.textState == .loading || app.models.imageState == .loading)
-        let indexed = app.indexing.indexedPhotoCount > 0
+        // 批209:-1 = 还不知道(数据库没开 / 没查过),按已索引处理——别在启动加载期把这张卡闪出来(批161 的教训)
+        let indexed = app.indexing.indexedPhotoCount != 0
         // 批161:相册已授权、已有索引、模型只是还在加载(冷启动头十几秒)——三步其实都完成过,
         // 这张「首次使用」卡不该闪出来(按代码推演:3 (21) 里这段时间 modelsReady 为 false,
         // 卡仍会出现;用户启动后常直接进「资料库」看索引)。只有真有一步没完成(没授权 /
@@ -460,10 +464,18 @@ struct LibraryView: View {
         refreshPending = true
         let store = app.store
         let imports = app.imports
+        let t0 = Date()
         Task.detached(priority: .userInitiated) {
             let counts = (try? store.counts()) ?? [:]
+            let t1 = Date()
             let faces = store.faceStats()
+            let t2 = Date()
             let files = imports.allFiles()
+            let t3 = Date()
+            // 批209:三段查询各自的耗时(都在后台,不影响界面;对不上「卡」就说明卡的不是这里)
+            IndexingCoordinator.DiagLog.shared.event(String(
+                format: "资料库页: 刷新——计数 %.0fms / 人脸统计 %.0fms / 导入文件 %.0fms",
+                t1.timeIntervalSince(t0) * 1000, t2.timeIntervalSince(t1) * 1000, t3.timeIntervalSince(t2) * 1000))
             await MainActor.run {
                 refreshPending = false
                 photoCount = counts[.photo] ?? 0

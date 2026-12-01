@@ -53,7 +53,7 @@ struct DuplicateScanView: View {
             .sheet(isPresented: $showResults) {
                 DuplicateResultsView(initialGroups: groups)
             }
-            .onAppear { photoCount = app.indexing.indexedPhotoCount }
+            .onAppear { photoCount = max(app.indexing.indexedPhotoCount, 0) }
         }
     }
 

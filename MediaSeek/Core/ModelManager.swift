@@ -314,7 +314,8 @@ final class ModelManager: ObservableObject {
         let url = pending.url
         // 只算「挂图像塔」这一步的时长——不含在 standby 里等了多久
         let started = Date()
-        let attached = await Task.detached(priority: .userInitiated) { () -> Result<Void, Error> in
+        // 批209:按需挂图像塔用 utility 优先级——它跟用户操作抢磁盘和 CPU(用户 23:21「卡还在卡」),启动时那次加载不变
+        let attached = await Task.detached(priority: .utility) { () -> Result<Void, Error> in
             do {
                 try embedder.attachImageModel(url)
                 return .success(())

@@ -153,6 +153,9 @@ final class AppModel: ObservableObject {
         } catch {
             fail(error)
         }
+        // 批209:库一打开就把「已索引照片数」查出来(-1 = 还不知道,期间界面按已索引处理,首次使用卡不闪)
+        indexing.refreshIndexedPhotoCount()
+        MainThreadWatchdog.start()
         await models.loadAll()
         indexing.startAutoSyncIfAuthorized()
         // 清理上次会话留下的旧共享副本(单项共享/另存物化到 tmp 的文件)

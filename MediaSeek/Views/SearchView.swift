@@ -416,14 +416,14 @@ struct SearchView: View {
         }
         if q.hasPrefix("语义:") {
             if let top = app.search.lastSemanticTopScore {
-                return "语义通道最高相关度仅 \(Int(top * 100))%,未达 14% 门槛(已索引 \(app.indexing.indexedPhotoCount) 张)\n品牌词/抽象词的视觉相似度天然偏低,建议改用 文字:微信 直接搜截图上的字"
+                return "语义通道最高相关度仅 \(Int(top * 100))%,未达 14% 门槛(已索引 \(max(app.indexing.indexedPhotoCount, 0)) 张)\n品牌词/抽象词的视觉相似度天然偏低,建议改用 文字:微信 直接搜截图上的字"
             }
-            return "语义通道未命中(已索引 \(app.indexing.indexedPhotoCount) 张)\n试试 文字:身份证 用文字精确查找\n或换更具体的词;索引重建完成后召回会增加"
+            return "语义通道未命中(已索引 \(max(app.indexing.indexedPhotoCount, 0)) 张)\n试试 文字:身份证 用文字精确查找\n或换更具体的词;索引重建完成后召回会增加"
         }
         if q.hasPrefix("文字:") {
-            return "文字通道未命中:该文字未被识别到\n或这些照片还没重建索引(已索引 \(app.indexing.indexedPhotoCount) 张)"
+            return "文字通道未命中:该文字未被识别到\n或这些照片还没重建索引(已索引 \(max(app.indexing.indexedPhotoCount, 0)) 张)"
         }
-        return "已索引 \(app.indexing.indexedPhotoCount) 张照片\n文字条件需要该文字被识别到;索引进行中时结果不完整,跑完再试\n也可以换个说法再搜,或用 文字:/语义: 前缀精确控制"
+        return "已索引 \(max(app.indexing.indexedPhotoCount, 0)) 张照片\n文字条件需要该文字被识别到;索引进行中时结果不完整,跑完再试\n也可以换个说法再搜,或用 文字:/语义: 前缀精确控制"
     }
 
     private var resultGrid: some View {

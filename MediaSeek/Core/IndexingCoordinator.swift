@@ -213,7 +213,10 @@ final class IndexingCoordinator: ObservableObject {
     /// 已索引照片数(空态提示用)。批205(用户 2026-12-01:「打开 app 搜索页加载完模型,切换到资料库会卡」):以前是计算属性,
     /// 界面每刷一次就同步查一次库(搜索页空态读 4 次、资料库页 1 次),索引写库时主线程排在写事务后面跟着卡;
     /// 改成缓存:启动时查一次,每轮索引做完 / 取消后在后台刷新
-    @Published private(set) var indexedPhotoCount = 0
+    // 批209(用户 23:21「又多了老问题」:首次使用卡又闪出来):init 里查库时数据库还没打开,countPhotos() 返回 0,
+    // 卡上 ③「开始索引」一直是没打勾,直到这一轮同步做完。-1 = 还不知道(数据库没开 / 没查过),界面按「已索引」处理;
+    // bootstrap() 里 open() 之后立刻刷新一次
+    @Published private(set) var indexedPhotoCount = -1
 
     func refreshIndexedPhotoCount() {
         let store = self.store
@@ -249,7 +252,7 @@ final class IndexingCoordinator: ObservableObject {
         self.models = models
         self.photo = photo
         self.imports = imports
-        indexedPhotoCount = store.countPhotos()   // 批205:启动时查一次,界面上不再查库
+        // 批205 想在这里查一次「已索引照片数」,批209 改掉:这时数据库还没打开(bootstrap() 才 open),查出来是 0
         // 第七十五批:退后台=协作暂停,回前台自动续跑。8 路 CPU 洪流会把
         // didEnterBackground 的系统框架观察者饿死(主线程 NSOperation
         // waitUntilFinished >10s → 0x8BADF00D 场景看门狗杀)。
@@ -762,6 +765,13 @@ final class IndexingCoordinator: ObservableObject {
                 DiagLog.shared.event("同步计划: 新照片 \(newPhotos.count) 张、新视频 \(newVideos.count) 部——"
                     + (newPhotos.map { "\(String($0.localIdentifier.prefix(8))) \(Self.planDateFmt.string(from: $0.creationDate ?? .distantPast))\($0.mediaSubtypes.contains(.photoScreenshot) ? " 截图" : "")" }
                         + newVideos.map { "\(String($0.localIdentifier.prefix(8))) \(Self.planDateFmt.string(from: $0.creationDate ?? .distantPast)) 视频" }).joined(separator: " | "))
+            }
+            // 批209(用户 23:21「卡还在卡」):新内容很少时晚 10 秒再挂图像模型——那 12 秒的加载把磁盘和 CPU 占满,
+            // 用户恰恰在搜索页可用之后马上切到资料库。晚 10 秒不影响什么,先把界面让出来
+            if n <= 10, faceBackfill.isEmpty {
+                stageNote = "新内容 \(n) 张,10 秒后处理(先把界面让给你)"
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                try Task.checkCancellation()
             }
             stageNote = "加载图像模型(要处理 \(n) 张新照片 / 视频)"
             await models.ensureImageTower()
