@@ -97,8 +97,9 @@ final class PeopleModel: ObservableObject {
     /// 人物归组页(弹层)现在开着吗:归组做完的汇总,开着写页面里,关着才弹全局框
     var panelVisible = false
     /// 批200:一次操作要报的结果(用户 2026-12-01:「用户做完都没有任何信心合并成功了,提醒啦,现在多少张,
-    /// 合并完多少张啦」)——归组做完时按它算出「原来 M 张 → 现在 K 张」
-    var pendingReport: (target: String, moved: Int, before: Int)?
+    /// 合并完多少张啦」)——归组做完时按它算出「原来 M 张 → 现在 K 张」。
+    /// 批201:按人物名字的**集合**找组,不按标题——标题里人物的顺序是簇号顺序,他写「青青×红扬×杨如」对不上「红扬 × 杨如 × 青青」
+    var pendingReport: (names: Set<String>, moved: Int, before: Int)?
     /// sticky = 不自动消失(操作结果要留到他看到;批200);普通状态句 6 秒后消失
     func note(_ text: String, sticky: Bool = false) {
         statusNote = text
@@ -115,6 +116,20 @@ final class PeopleModel: ObservableObject {
 /// 批197:正在打开的那一组(人物归组页 → 组详情)。`id` 是打开时生成的固定编号:归组之后簇号、标题都会变,
 /// 只有照片不会变——归组做完,PeoplePanel 按这一组**剩下的照片**在最新结果里找回它、重写下面的数据;
 /// 详情页的编号不变,就不会被换成别的组或弹回上一层
+/// 一句话状态 / 操作结果(批197 写在列表里;批201 钉在导航栏下面——列表一滚就看不到,他以为没有提示)
+struct StatusBanner: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(.footnote)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .background(.regularMaterial)
+    }
+}
+
 struct OpenGroup: Identifiable, Hashable {
     let id = UUID()
     var members: [Int]
@@ -234,6 +249,10 @@ struct PeoplePanel: View {
             }
             .navigationTitle("人物归组")
             .navigationBarTitleDisplayMode(.inline)
+            // 批197 / 201:刚处理完的那一步 / 归组做完的结果钉在导航栏下面,不随列表滚走
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !m.statusNote.isEmpty { StatusBanner(text: m.statusNote) }
+            }
             .onAppear {
                 faceTotal = app.store.faceStats().faces
                 refreshBlockedCounts()
@@ -354,10 +373,6 @@ struct PeoplePanel: View {
                         .font(.caption2)
                         .disabled(m.scanning || faceTotal < 2 || app.models.state(for: .face) != .ready)
                 }
-            }
-            // 批197:刚处理完的那一步 / 归组做完的汇总写在这里(不弹框打断勾选)
-            if !m.statusNote.isEmpty {
-                Text(m.statusNote).font(.caption2).foregroundStyle(.secondary)
             }
             ForEach(majorGroups) { g in
                 row(g)
@@ -587,8 +602,7 @@ struct PeoplePanel: View {
                     assigningSmall = false
                     m.personNames[mi] = name
                     lastMerge = LastMerge(name: name, refs: refs, coreRefs: coreRefs, shown: shown)
-                    m.pendingReport = (target: name, moved: refs.count,
-                                       before: m.groups.first { groupTitle($0) == name }?.refs.count ?? 0)
+                    m.pendingReport = (names: [name], moved: refs.count, before: groupCount(names: [name]))
                     m.note("正在把「\(shown)」(\(refs.count) 张)并进「\(name)」…")
                     start()
                 }
@@ -660,8 +674,7 @@ struct PeoplePanel: View {
         IndexingCoordinator.DiagLog.shared.event(
             "人物归组: 「\(name)」两组是同一个人(簇 \(from) → \(target))→ 马上增量归组")
         if !name.isEmpty {
-            m.pendingReport = (target: name, moved: m.personRefs[from]?.count ?? 0,
-                               before: m.groups.first { groupTitle($0) == name }?.refs.count ?? 0)
+            m.pendingReport = (names: [name], moved: m.personRefs[from]?.count ?? 0, before: groupCount(names: [name]))
         }
         start()
     }
@@ -679,8 +692,8 @@ struct PeoplePanel: View {
         let shown = refs.sorted().prefix(8).map { String($0.prefix(8)) }.joined(separator: " ")
         IndexingCoordinator.DiagLog.shared.event(
             "人物归组: 指定 \(refs.count) 张照片是「\(target)」(\(shown))→ 马上增量归组")
-        m.pendingReport = (target: target, moved: refs.count,
-                           before: m.groups.first { groupTitle($0) == target }?.refs.count ?? 0)
+        m.pendingReport = (names: Set(target.components(separatedBy: " × ")), moved: refs.count,
+                           before: groupCount(names: Set(target.components(separatedBy: " × "))))
         dropFromOpenGroup(refs)
         start()
     }
@@ -724,10 +737,25 @@ struct PeoplePanel: View {
     private func reportResult() {
         guard let r = m.pendingReport else { return }
         m.pendingReport = nil
-        let after = m.groups.first { groupTitle($0) == r.target }?.refs.count ?? 0
+        let found = m.groups.first { groupMatches($0, names: r.names) }
+        let after = found?.refs.count ?? 0
+        let shown = found.map { groupTitle($0) } ?? r.names.sorted().joined(separator: " × ")
+        // 用户 2026-12-01 14:16:「没有说发现存在的组,没有说合并前多少张合并后多少张」
         m.note(after > 0
-               ? "已把 \(r.moved) 张并进「\(r.target)」:\(r.before) 张 → \(after) 张"
-               : "已把 \(r.moved) 张归到「\(r.target)」", sticky: true)
+               ? (r.before > 0
+                  ? "已有「\(shown)」\(r.before) 张,并进 \(r.moved) 张 → \(after) 张"
+                  : "新建「\(shown)」:\(after) 张(并入 \(r.moved) 张)")
+               : "已把 \(r.moved) 张归到「\(shown)」", sticky: true)
+    }
+
+    /// 这一组的人物名字集合正好是这些(不含「与其他人」组——亲手指定的照片不进那种组,批199)
+    private func groupMatches(_ g: ComboGroup, names: Set<String>) -> Bool {
+        !g.withOthers && !g.members.isEmpty
+            && Set(g.members.compactMap { m.personNames[$0] }.filter { !$0.isEmpty }) == names
+    }
+
+    private func groupCount(names: Set<String>) -> Int {
+        m.groups.first { groupMatches($0, names: names) }?.refs.count ?? 0
     }
 
     /// 别的有名人物现在归在哪些照片上(含合影);`exclude` 里的名字不算(与 ClusterDetailView.commitName 同一算法)
@@ -773,8 +801,7 @@ struct PeoplePanel: View {
                     + (othersRemoved > 0 ? ",撤掉 \(othersRemoved) 个别的名字的残留标签" : ""))
                 await MainActor.run {
                     assigningSmall = false
-                    m.pendingReport = (target: name, moved: refs.count,
-                                       before: m.groups.first { groupTitle($0) == name }?.refs.count ?? 0)
+                    m.pendingReport = (names: [name], moved: refs.count, before: groupCount(names: [name]))
                     m.note("正在把 \(refs.count) 张照片并进「\(name)」…")
                     start()
                 }
@@ -2067,14 +2094,6 @@ struct ClusterDetailView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                // 批197:刚处理完的那一步的结果写在这里(不弹框打断勾选),几秒后自动消失
-                if !people.statusNote.isEmpty {
-                    Text(people.statusNote)
-                        .font(.footnote).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-                }
                 if !members.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("本组人物")
@@ -2181,6 +2200,10 @@ struct ClusterDetailView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        // 批201:操作结果钉在导航栏下面(以前夹在网格上面,一滚就走;这一组处理光回列表时列表也不在顶上 → 他以为没有提示)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !people.statusNote.isEmpty { StatusBanner(text: people.statusNote) }
+        }
         // 批188(用户:「马上生效,马上做到增量扫描,做完增量再退出」):移出照片 / 两组同名之后留在这一页,
         // 盖一层进度等增量归组做完;批197 起做完不退出——父页面按剩下的照片找回这一组、重写数据
         .overlay {
