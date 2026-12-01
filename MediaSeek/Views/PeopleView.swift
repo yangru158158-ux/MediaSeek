@@ -87,14 +87,47 @@ final class PeopleModel: ObservableObject {
     /// 每次启动只做一次
     var autoRefreshedThisLaunch = false
     /// 上一轮**做完的**归组的编号(批193):补认缓存行只有出自这一轮的才能用(与快照的簇号同一套);
-    /// 空串只出现在还没水化 / 还没做完过归组的时候,取缓存前会被换成 `PeopleIncremental.noRunId`
-    var runId: String = ""
+    /// 空串只出现在还没水化 / 还没做完过归组的时候,取缓存前会被换成 `PeopleIncremental.noRunId`。
+    /// 批197:@Published——组详情页靠「编号变了」知道这一轮归组做完了(做完才按剩下的照片找回正在看的那一组)
+    @Published var runId: String = ""
+    /// 批197:页面里的一句话状态(已移出 N 张、已归到「X」、补认认出 N 张…)。人物归组页开着的时候不再弹全局「完成」框——
+    /// 每处理一步都要点一次「好」,打断「选完一组马上处理下一组」;写在这里,6 秒后自动消失
+    @Published var statusNote = ""
+    private var statusNoteToken = UUID()
+    /// 人物归组页(弹层)现在开着吗:归组做完的汇总,开着写页面里,关着才弹全局框
+    var panelVisible = false
+    func note(_ text: String) {
+        statusNote = text
+        statusNoteToken = UUID()
+        let token = statusNoteToken
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if statusNoteToken == token { statusNote = "" }
+        }
+    }
+}
+
+/// 批197:正在打开的那一组(人物归组页 → 组详情)。`id` 是打开时生成的固定编号:归组之后簇号、标题都会变,
+/// 只有照片不会变——归组做完,PeoplePanel 按这一组**剩下的照片**在最新结果里找回它、重写下面的数据;
+/// 详情页的编号不变,就不会被换成别的组或弹回上一层
+struct OpenGroup: Identifiable, Hashable {
+    let id = UUID()
+    var members: [Int]
+    var refs: [String]
+    var scores: [Float]
+    var title: String
+    var withOthers: Bool
 }
 
 struct PeopleView: View {
     @EnvironmentObject var app: AppModel
 
-    var body: some View { PeoplePanel(m: app.people) }
+    var body: some View {
+        PeoplePanel(m: app.people)
+            // 批197:记下人物归组页开没开着(归组做完的汇总:开着写页面里,关着才弹全局框)
+            .onAppear { app.people.panelVisible = true }
+            .onDisappear { app.people.panelVisible = false }
+    }
 }
 
 struct PeoplePanel: View {
@@ -110,6 +143,8 @@ struct PeoplePanel: View {
     @State private var hiddenBlockedCount = 0
     /// 「已排除照片」页(批190)
     @State private var showingExcluded = false
+    /// 批197:正在看的那一组(组详情页)。归组之后由 refreshOpenGroup 按剩下的照片找回、重写
+    @State private var openGroup: OpenGroup?
     /// 批193:归组取证表的开关(默认关)。以前每次归组——包括移出 / 命名后几秒的增量——都重算诊断、写 4~5 张表,
     /// 归组完还在后台对 200 张零脸照片取图检测;现在排查问题时才打开
     @AppStorage("peopleDiagnostics") private var diagnosticsOn = false
@@ -179,6 +214,17 @@ struct PeoplePanel: View {
             .onChange(of: m.scanning) { _, scanning in
                 if !scanning { rerunAfterScanIfRequested() }
             }
+            // 批197:归组做完(编号变了)/ 有人改名 → 按剩下的照片在最新结果里找回正在看的那一组、重写它的数据;
+            // 这一组没了(照片全移出 / 全指给了别的人)才回到列表
+            .onChange(of: m.runId) { _, _ in refreshOpenGroup() }
+            .onChange(of: m.personNames) { _, _ in refreshOpenGroup() }
+            .navigationDestination(item: $openGroup) { item in
+                ClusterDetailView(group: item, personNames: $m.personNames, people: m,
+                                  onExclude: { refs in excludeNow(refs) },
+                                  onMerge: { from, into in mergeNow(from, into: into) },
+                                  onDetach: { refs in detachNow(refs) },
+                                  onCombo: { refs in comboNow(refs) })
+            }
             .confirmationDialog("确定清除全部人名标签?", isPresented: $confirmClearTags,
                                 titleVisibility: .visible) {
                 Button("清除全部人名标签", role: .destructive) { clearTags() }
@@ -222,6 +268,7 @@ struct PeoplePanel: View {
                  : "覆盖已索引照片(\(stats.done) 张已做人脸处理)")
                 .font(.caption2).foregroundStyle(.secondary)
             Button {
+                IndexingCoordinator.DiagLog.shared.event("人物归组: 用户点「开始归组」")
                 start()
             } label: {
                 if m.scanning {
@@ -264,10 +311,17 @@ struct PeoplePanel: View {
                     Spacer()
                     // 常驻重扫入口:结果已水化时也一眼能找到(165 教训:水化旧结果
                     // 置顶+文案「不需要重扫」,用户找不到重扫机会,以为问题没修)
-                    Button("重新归组") { start() }
+                    Button("重新归组") {
+                        IndexingCoordinator.DiagLog.shared.event("人物归组: 用户点「重新归组」")
+                        start()
+                    }
                         .font(.caption2)
                         .disabled(m.scanning || faceTotal < 2 || app.models.state(for: .face) != .ready)
                 }
+            }
+            // 批197:刚处理完的那一步 / 归组做完的汇总写在这里(不弹框打断勾选)
+            if !m.statusNote.isEmpty {
+                Text(m.statusNote).font(.caption2).foregroundStyle(.secondary)
             }
             ForEach(majorGroups) { g in
                 row(g)
@@ -327,19 +381,12 @@ struct PeoplePanel: View {
         let bestIdx = g.scores.indices.max(by: { g.scores[$0] < g.scores[$1] }) ?? 0
         let thumbRef = g.refs.indices.contains(bestIdx) ? g.refs[bestIdx] : g.refs.first
         let weakest = g.scores.filter { $0 < 0.999 }.min()
-        return NavigationLink {
-            ClusterDetailView(members: g.members,
-                              refs: g.refs, scores: g.scores,
-                              personNames: $m.personNames, personRefs: m.personRefs,
-                              nameScope: m.nameScope,
-                              title: groupTitle(g), withOthers: g.withOthers,
-                              reasons: m.reasons,
-                              details: m.details,
-                               people: m,
-                               onExclude: { refs in excludeNow(refs) },
-                               onMerge: { from, into in mergeNow(from, into: into) },
-                               onDetach: { refs in detachNow(refs) },
-                               onCombo: { refs in comboNow(refs) })
+        // 批197:不用 NavigationLink——它的身份是这一行在列表里的序号,归组之后组的顺序一变,
+        // 推开着的详情页就被换成另一组的数据。改成记下「正在看哪一组」+ navigationDestination(item:),
+        // 身份是打开时生成的编号,数据由 refreshOpenGroup 归组后重写
+        return Button {
+            openGroup = OpenGroup(members: g.members, refs: g.refs, scores: g.scores,
+                                  title: groupTitle(g), withOthers: g.withOthers)
         } label: {
             HStack(spacing: 12) {
                 Group {
@@ -398,6 +445,7 @@ struct PeoplePanel: View {
         let shown = refs.sorted().prefix(8).map { String($0.prefix(8)) }.joined(separator: " ")
         IndexingCoordinator.DiagLog.shared.event(
             "人物归组: 移出 \(refs.count) 张照片(\(shown))→ 马上增量归组")
+        dropFromOpenGroup(refs)
         start()
     }
 
@@ -413,6 +461,7 @@ struct PeoplePanel: View {
     private func detachNow(_ refs: [String]) {
         let shown = refs.sorted().prefix(8).map { String($0.prefix(8)) }.joined(separator: " ")
         IndexingCoordinator.DiagLog.shared.event("人物归组: 拆出 \(refs.count) 张照片(\(shown))→ 马上增量归组")
+        dropFromOpenGroup(refs)
         start()
     }
 
@@ -420,7 +469,42 @@ struct PeoplePanel: View {
     private func comboNow(_ refs: [String]) {
         let shown = refs.sorted().prefix(8).map { String($0.prefix(8)) }.joined(separator: " ")
         IndexingCoordinator.DiagLog.shared.event("人物归组: 指定合影 \(refs.count) 张(\(shown))→ 马上增量归组")
+        dropFromOpenGroup(refs)
         start()
+    }
+
+    // MARK: - 正在看的那一组(批197)
+
+    /// 移出 / 拆出 / 指给别的人:这些照片先从正在看的那一组里去掉(界面马上变),
+    /// 归组做完由 refreshOpenGroup 换成最新结果;一张不剩就直接回到列表
+    private func dropFromOpenGroup(_ gone: [String]) {
+        guard var og = openGroup else { return }
+        let goneSet = Set(gone)
+        let kept = og.refs.enumerated().filter { !goneSet.contains($0.element) }.map { $0.offset }
+        og.scores = kept.map { og.scores.indices.contains($0) ? og.scores[$0] : 1 }
+        og.refs = kept.map { og.refs[$0] }
+        openGroup = kept.isEmpty ? nil : og
+    }
+
+    /// 归组做完:正在看的那一组,按它**剩下的照片**在最新结果里找——簇号和标题每一轮都会变,对不上;照片不会变。
+    /// 剩下的照片落在哪一组最多,哪一组就是它(并进了别的组时就是并进去的那一组);
+    /// 剩下的照片一张都不在任何组里 → 这一组没了,回到列表
+    private func refreshOpenGroup() {
+        guard var og = openGroup else { return }
+        let want = Set(og.refs)
+        guard !want.isEmpty else { openGroup = nil; return }
+        var best: (group: ComboGroup, kept: Int)?
+        for g in m.groups {
+            let kept = Set(g.refs).intersection(want).count
+            if kept > 0, kept > (best?.kept ?? 0) { best = (g, kept) }
+        }
+        guard let best else { openGroup = nil; return }
+        og.members = best.group.members
+        og.refs = best.group.refs
+        og.scores = best.group.scores
+        og.title = groupTitle(best.group)
+        og.withOthers = best.group.withOthers
+        openGroup = og
     }
 
     /// 合影第二人现场补认(见 start() 调用处注释)。对每张 keyed 照片:主角级脸
@@ -1032,6 +1116,7 @@ struct PeoplePanel: View {
         // a20→a21=第四十九批掩码修复激活 SigLIP 兜底层,见上)
         let saltModel = "a26-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))"
         let diagOn = diagnosticsOn
+        let t0 = Date()   // 批197:完成行里报耗时
         let ver = store.peopleFingerprint(extra: saltModel)
         // 批188(用户 2026-11-30:「要你设计马上生效,马上做到增量扫描,做完增量再退出」):合影补认缓存改按
         //「人脸数据 + 模型 + 算法」存(不带排除数、不带标签);哪些照片要重算,由 PeopleIncremental 按簇的稳定性决定
@@ -1541,6 +1626,9 @@ struct PeoplePanel: View {
                     model.unknownCount = unknownAlive
                     model.reasons = reasonsMap
                     model.details = detailsMap
+                    // 批197:做完一行(以前只有「→ 马上归组」没有「做完」,页面退出时说不清是做完了还是被掐了)
+                    IndexingCoordinator.DiagLog.shared.event(
+                        "人物归组: 做完——\(outGroups.count) 组 / \(persons.count) 人(有名字 \(names.count) 人);补认复用 \(reused.count) 张、重算 \(recovered.count) 张;耗时 \(Int(Date().timeIntervalSince(t0))) 秒")
                     if outGroups.isEmpty {
                         app.notify("没有找到可归组的人脸")
                     } else {
@@ -1551,11 +1639,14 @@ struct PeoplePanel: View {
                                ? "合影补认:认出 \(statRecovered) 张进对应组合组,\(statOthers) 张带着同行人(没命名的 / 侧脸模糊认不出的)已归「与其他人」;\(fetchFails) 张 iCloud 照片未能复检(已按入库主角归组,下次扫描自动重试)"
                                : "合影补认:认出 \(statRecovered) 张进对应组合组,\(statOthers) 张带着同行人(没命名的 / 侧脸模糊认不出的)已归「与其他人」"
                         }
-                        if tagSyncFails > 0 {
-                            let w = "⚠️ \(tagSyncFails) 位人物名字标签补写失败(文本模型未就绪/写库出错),重新点「开始归组」会自动重试"
-                            msg = msg.map { $0 + "\n" + w } ?? w
+                        // 批197:人物归组页开着就写在页面里(不弹「完成」框打断勾选);关着才弹全局框
+                        if let msg {
+                            if model.panelVisible { model.note(msg) } else { app.notify(msg) }
                         }
-                        if let msg { app.notify(msg) }
+                        // 标签补写失败是要人再点一次的,仍然弹框
+                        if tagSyncFails > 0 {
+                            app.notify("⚠️ \(tagSyncFails) 位人物名字标签补写失败(文本模型未就绪/写库出错),重新点「开始归组」会自动重试")
+                        }
                     }
                 }
                 // 批182:零脸照片抽检(只记录)——牌上有人、库里却一张脸都没有的照片,重新走一遍入库同款的三道闸门
@@ -1598,6 +1689,7 @@ struct PeoplePanel: View {
                 }
             } catch {
                 UserDefaults.standard.removeObject(forKey: "peopleScanRunning")
+                IndexingCoordinator.DiagLog.shared.event("人物归组: 没做完,出错: \(error)")
                 await MainActor.run {
                     model.scanning = false
                     UIApplication.shared.isIdleTimerDisabled = false
@@ -1612,22 +1704,26 @@ struct PeoplePanel: View {
 /// 命名对象是「人」不是「组」:给该人物出现的全部照片(含其他合照)打同名
 /// 标签,搜索名字即命中全部;147 的教训是不能按组名显示(标签众数会污染)
 struct ClusterDetailView: View {
-    let members: [Int]
-    let refs: [String]
-    let scores: [Float]
+    /// 批197(用户 2026-12-01:「选完一组马上处理,处理完可以排除第二组啦,为什么退出了」):这一组的数据由父页面给——
+    /// 移出 / 拆出 / 给所选命名之后**留在本页**;归组做完父页面按剩下的照片找回这一组、重写 `group`,这里跟着变。
+    /// 以前是 NavigationLink 按列表序号认的详情页:归组后顺序一变,推开着的页面就被换成别的组或弹回去
+    let group: OpenGroup
+    var members: [Int] { group.members }
+    var refs: [String] { group.refs }
+    var scores: [Float] { group.scores }
     @Binding var personNames: [Int: String]
-    let personRefs: [Int: [String]]
+    var personRefs: [Int: [String]] { people.personRefs }
     /// 每个人物簇自己的照片(批186:命名记锚用)
-    var nameScope: [Int: [String]] = [:]
-    let title: String
+    var nameScope: [Int: [String]] { people.nameScope }
+    var title: String { group.title }
     /// 「主角 与其他人」组(members 也恰好是 1 个主角,但照片里有认不出的
     /// 同行脸):单人组诊断角标不得在此组显示——第十四批实测「见N脸·均判
     /// 本人」挂满与其他人组且文案失真(组内照片必有 U 脸,并非"全判本人")
-    var withOthers: Bool = false
+    var withOthers: Bool { group.withOthers }
     /// 每张照片的归类理由(单人组标注「为什么算单人」);空=旧快照无数据
-    var reasons: [String: (reason: Int, note: Int)] = [:]
+    var reasons: [String: (reason: Int, note: Int)] { people.reasons }
     /// 逐脸匹配明细(长按照片弹诊断);空=旧快照/缓存无数据
-    var details: [String: String] = [:]
+    var details: [String: String] { people.details }
     /// 共享的归组模型(批188:看 scanning / progress——移出照片、两组同名之后留在这一页等增量归组做完)
     @ObservedObject var people: PeopleModel
     /// 移出照片后的回调(批187 / 188:父级马上做一次增量归组)
@@ -1636,10 +1732,10 @@ struct ClusterDetailView: View {
     var onMerge: ((Int, Int) -> Void)?
     /// 从本人里拆出照片后的回调(批193:父级马上做一次增量归组)
     var onDetach: (([String]) -> Void)?
-    /// 把一组指定成「A×B」合影后的回调(批195:父级马上做一次增量归组)
+    /// 把一组指定成「A×B」合影 / 给所选照片命名后的回调(批195 / 196:父级马上做一次增量归组)
     var onCombo: (([String]) -> Void)?
-    @Environment(\.dismiss) private var dismiss
-    /// 批188(用户:「马上做到增量扫描,做完增量再退出」):移出 / 合并之后留在这页等增量归组,做完再退回上一层
+    /// 批188(用户:「马上做到增量扫描,做完增量再退出」):移出 / 合并之后留在这页等增量归组做完;
+    /// 批197 起做完也**不退出**——留在这一页刷新成处理后的样子,接着勾选下一批
     @State private var waitingRegroup = false
 
     private var regroupText: String {
@@ -1676,6 +1772,14 @@ struct ClusterDetailView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
+                // 批197:刚处理完的那一步的结果写在这里(不弹框打断勾选),几秒后自动消失
+                if !people.statusNote.isEmpty {
+                    Text(people.statusNote)
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                }
                 if !members.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("本组人物")
@@ -1782,7 +1886,7 @@ struct ClusterDetailView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         // 批188(用户:「马上生效,马上做到增量扫描,做完增量再退出」):移出照片 / 两组同名之后留在这一页,
-        // 盖一层进度等增量归组做完,做完再退回上一层
+        // 盖一层进度等增量归组做完;批197 起做完不退出——父页面按剩下的照片找回这一组、重写数据
         .overlay {
             if waitingRegroup {
                 ZStack {
@@ -1797,10 +1901,7 @@ struct ClusterDetailView: View {
             }
         }
         .onChange(of: people.scanning) { _, scanning in
-            if !scanning, waitingRegroup {
-                waitingRegroup = false
-                dismiss()
-            }
+            if !scanning { waitingRegroup = false }
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -1870,24 +1971,44 @@ struct ClusterDetailView: View {
             DetailSheet(hit: hit)
         }
         .onAppear {
-            let fetch = PHAsset.fetchAssets(withLocalIdentifiers: refs, options: nil)
-            var map: [String: PHAsset] = [:]
-            fetch.enumerateObjects { a, _, _ in map[a.localIdentifier] = a }
-            assets = map
-            // 批193 / 195:单人组里找残留——照片带着别的有名人物的名字,却不是用户亲手在单张照片上指定的(来源 photo)。
-            // 没名字的单人组:别的名字都是残留(这种组的照片里不会有有名的人物,路由保证);
-            // 有名字的单人组:别的名字若真在里面,这一组就该是合影组 → 也不是认出来的,算残留
-            staleTags = []
-            if members.count == 1 {
-                let own = personNames[members[0]] ?? ""
-                let named = Set(personNames.values.filter { !$0.isEmpty && $0 != own })
-                let rows = (try? app.store.userTagsWithOrigin(forRefs: refs)) ?? [:]
-                var seen = Set<String>()
-                staleTags = rows.values.flatMap { $0 }
-                    .filter { named.contains($0.tag) && $0.origin != VectorStore.TagOrigin.photo && seen.insert($0.tag).inserted }
-                    .map { $0.tag }.sorted()
-            }
+            fetchAssets()
+            refreshStaleTags()
         }
+        // 批197:归组做完父页面重写了这一组 → 新进来的照片补取缩略图,重算「清掉旧名字标签」
+        .onChange(of: group) { _, _ in
+            fetchAssets()
+            refreshStaleTags()
+        }
+    }
+
+    /// 批193 / 195:单人组里找残留——照片带着别的有名人物的名字,却不是用户亲手在单张照片上指定的(来源 photo)。
+    /// 没名字的单人组:别的名字都是残留(这种组的照片里不会有有名的人物,路由保证);
+    /// 有名字的单人组:别的名字若真在里面,这一组就该是合影组 → 也不是认出来的,算残留
+    private func refreshStaleTags() {
+        staleTags = []
+        if members.count == 1 {
+            let own = personNames[members[0]] ?? ""
+            let named = Set(personNames.values.filter { !$0.isEmpty && $0 != own })
+            let rows = (try? app.store.userTagsWithOrigin(forRefs: refs)) ?? [:]
+            var seen = Set<String>()
+            staleTags = rows.values.flatMap { $0 }
+                .filter { named.contains($0.tag) && $0.origin != VectorStore.TagOrigin.photo && seen.insert($0.tag).inserted }
+                .map { $0.tag }.sorted()
+        }
+    }
+
+    /// 移出 / 拆出 / 给所选命名之后:归组在跑就盖一层等它做完(做完由父页面按剩下的照片找回本组、重写 group);
+    /// 没在跑(比如人脸模型在重建、归组没启动)就不盖,页面停在去掉这几张之后的样子
+    private func stayForRegroup() {
+        waitingRegroup = people.scanning
+    }
+
+    /// 取这一组照片的缩略图资产(归组后新进来的照片补取)
+    private func fetchAssets() {
+        let missing = refs.filter { assets[$0] == nil }
+        guard !missing.isEmpty else { return }
+        PHAsset.fetchAssets(withLocalIdentifiers: missing, options: nil)
+            .enumerateObjects { a, _, _ in assets[a.localIdentifier] = a }
     }
 
     private func displayName(_ ci: Int) -> String {
@@ -1947,13 +2068,11 @@ struct ClusterDetailView: View {
                         app.notify("移出没有记上(排除表 \(before) → \(after) 张):请再试一次")
                         return
                     }
-                    selecting = false
                     selected = []
-                    app.notify("已移出 \(refs.count) 张照片,正在增量归组…")
+                    people.note("已移出 \(refs.count) 张照片,正在增量归组…")
                     onExclude?(refs)
-                    // 归组已经在跑就留在这页等它做完(做完由 onChange(of: people.scanning) 退回);
-                    // 没启动(比如人脸模型在重建)就直接退回
-                    if people.scanning { waitingRegroup = true } else { dismiss() }
+                    // 归组在跑就留在这页等它做完,做完刷新本组(批197:不再退出);没启动就直接刷新
+                    stayForRegroup()
                 }
             } catch {
                 await MainActor.run { excluding = false; app.fail(error) }
@@ -1979,11 +2098,10 @@ struct ClusterDetailView: View {
                 PeopleNaming.removeAnchor(name: name, of: refs)
                 await MainActor.run {
                     excluding = false
-                    selecting = false
                     selected = []
-                    app.notify("已把 \(refs.count) 张照片从「\(name)」里拆出,正在增量归组…")
+                    people.note("已把 \(refs.count) 张照片从「\(name)」里拆出,正在增量归组…")
                     onDetach?(refs)
-                    if people.scanning { waitingRegroup = true } else { dismiss() }
+                    stayForRegroup()
                 }
             } catch {
                 await MainActor.run { excluding = false; app.fail(error) }
@@ -1995,7 +2113,7 @@ struct ClusterDetailView: View {
     private func clearStaleTags() {
         do {
             for t in staleTags { try app.store.deleteUserTag(t, refs: refs) }
-            app.notify("已清掉 \(refs.count) 张照片上的旧名字标签(\(staleTags.joined(separator: "、")))")
+            people.note("已清掉 \(refs.count) 张照片上的旧名字标签(\(staleTags.joined(separator: "、")))")
             staleTags = []
         } catch {
             app.fail(error)
@@ -2098,11 +2216,10 @@ struct ClusterDetailView: View {
                     applying = false
                     namingMember = nil
                     namingSelection = false
-                    selecting = false
                     selected = []
-                    app.notify("已把 \(refs.count) 张照片归到「\(title)」(手动指定,重新归组也保持)")
+                    people.note("已把 \(refs.count) 张照片归到「\(title)」(手动指定,重新归组也保持)")
                     onCombo?(refs)
-                    if people.scanning { waitingRegroup = true } else { dismiss() }
+                    stayForRegroup()
                 }
             } catch {
                 await MainActor.run { applying = false; app.fail(error) }
@@ -2181,11 +2298,11 @@ struct ClusterDetailView: View {
                     personNames[mi] = name
                     namingMember = nil
                     if let mergeInto {
-                        app.notify("正在把这一组并进「\(name)」…")
+                        people.note("正在把这一组并进「\(name)」…")
                         onMerge?(mi, mergeInto)
-                        if people.scanning { waitingRegroup = true } else { dismiss() }
+                        stayForRegroup()
                     } else {
-                        app.notify(cleanup != nil
+                        people.note(cleanup != nil
                                    ? "已把「\(cleanup)」改名为「\(name)」(\(refs.count) 张照片)"
                                    : "已给 \(refs.count) 张照片打上「\(name)」标签,搜索「\(name)」即可找到")
                     }
