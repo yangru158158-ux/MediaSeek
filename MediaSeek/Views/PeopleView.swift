@@ -2301,9 +2301,8 @@ struct ClusterDetailView: View {
                     .padding(.horizontal, 2)
                 }
                 LazyVGrid(columns: columns, spacing: 6) {
-                    ForEach(Array(refs.enumerated()), id: \.element) { i, ref in
-                        cell(ref: ref,
-                             score: scores.indices.contains(i) ? scores[i] : 1)
+                    ForEach(sortedCells) { c in
+                        cell(ref: c.ref, score: c.score)
                     }
                 }
                 .coordinateSpace(name: "peopleGrid")
@@ -2527,6 +2526,26 @@ struct ClusterDetailView: View {
     /// 没在跑(比如人脸模型在重建、归组没启动)就不盖,页面停在去掉这几张之后的样子
     private func stayForRegroup() {
         waitingRegroup = people.scanning
+    }
+
+    private struct GridCell: Identifiable {
+        let ref: String
+        let score: Float
+        var id: String { ref }
+    }
+
+    /// 网格的顺序(批203;用户 2026-12-01:「程玉婷与其他人,其他人超过 20 张图片,要做一下排序,否则很难命名以及做排除」):
+    /// 按拍摄时间从新到旧(和系统相册一样),同一时刻按照片编号——同一趟拍的照片挨在一起,划选一批命名 / 排除就方便。
+    /// 以前是归组时字典遍历的顺序(锁定放回的还排最后),二百多张是乱的
+    private var sortedCells: [GridCell] {
+        let pairs = refs.enumerated().map {
+            GridCell(ref: $0.element, score: scores.indices.contains($0.offset) ? scores[$0.offset] : 1)
+        }
+        return pairs.sorted { a, b in
+            let da = assets[a.ref]?.creationDate ?? .distantPast
+            let db = assets[b.ref]?.creationDate ?? .distantPast
+            return da != db ? da > db : a.ref < b.ref
+        }
     }
 
     /// 取这一组照片的缩略图资产(归组后新进来的照片补取)
