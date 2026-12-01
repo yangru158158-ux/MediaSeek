@@ -195,6 +195,8 @@ struct PeoplePanel: View {
     /// 批193:归组取证表的开关(默认关)。以前每次归组——包括移出 / 命名后几秒的增量——都重算诊断、写 4~5 张表,
     /// 归组完还在后台对 200 张零脸照片取图检测;现在排查问题时才打开
     @AppStorage("peopleDiagnostics") private var diagnosticsOn = false
+    /// 批205:设置区要显示的人脸统计——以前每画一次界面就查一次库(主线程),排在同步的写事务后面就卡;改成进页面 / 归组做完时后台查一次
+    @State private var faceStats = (photos: 0, done: 0)
 
     // 精确档固定参数(153 用户定稿:去掉三档,只要精确;拿不准一律进不确定组)。
     // r50 ArcFace 尺度,CI 真实照片实测:同人最低 0.484、跨人最高 0.162,
@@ -258,14 +260,17 @@ struct PeoplePanel: View {
                 if !m.statusNote.isEmpty { StatusBanner(text: m.statusNote) }
             }
             .onAppear {
-                faceTotal = app.store.faceStats().faces
+                refreshFaceStats()
                 refreshBlockedCounts()
                 hydrateIfNeeded()
                 rerunAfterScanIfRequested()
             }
             // 批186:扫描期间收到的重算请求(剔除照片 / 恢复 / 命名要合并)在扫描结束时补跑
             .onChange(of: m.scanning) { _, scanning in
-                if !scanning { rerunAfterScanIfRequested() }
+                if !scanning {
+                    refreshFaceStats()
+                    rerunAfterScanIfRequested()
+                }
             }
             // 批197:归组做完(编号变了)/ 有人改名 → 按剩下的照片在最新结果里找回正在看的那一组、重写它的数据;
             // 这一组没了(照片全移出 / 全指给了别的人)才回到列表
@@ -324,7 +329,7 @@ struct PeoplePanel: View {
 
     private var setupSection: some View {
         Section("归组设置") {
-            let stats = app.store.faceStats()
+            let stats = faceStats
             Text(faceTotal > 0
                  ? "已入库人脸 \(faceTotal) 张(\(stats.photos) 张照片)"
                  : "覆盖已索引照片(\(stats.done) 张已做人脸处理)")
@@ -698,6 +703,18 @@ struct PeoplePanel: View {
     }
 
     // MARK: - 移出照片 / 两组同名 → 马上增量归组(批187 / 188)
+
+    /// 人脸统计放到 @State(批205):查库在后台,主线程只赋值
+    private func refreshFaceStats() {
+        let store = app.store
+        Task.detached(priority: .userInitiated) {
+            let s = store.faceStats()
+            await MainActor.run {
+                faceTotal = s.faces
+                faceStats = (s.photos, s.done)
+            }
+        }
+    }
 
     /// 排除照片的两个数:名单里显示的、已隐藏的(批191)
     private func refreshBlockedCounts() {

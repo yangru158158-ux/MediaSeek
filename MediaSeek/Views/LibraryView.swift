@@ -454,15 +454,23 @@ struct LibraryView: View {
         // 导入完成后 alert 绑定翻转 + onChange(phase) 同步刷新正撞在更新中途
         // (21:32 构建 69 崩溃栈:body witness→refresh)。一律推迟到本轮更新
         // 结束后执行,短时间连发合并成一次。
+        // 批205(用户 2026-12-01:「打开 app 搜索页加载完模型,切换到资料库会卡」):这三个查库以前在主线程——
+        // 模型加载完自动同步刚开始写库,主线程的读排在串行队列里等写事务提交,切到这一页就卡住。改到后台查、主线程只赋值
         guard !refreshPending else { return }
         refreshPending = true
-        DispatchQueue.main.async { [self] in
-            refreshPending = false
-            let counts = (try? app.store.counts()) ?? [:]
-            photoCount = counts[.photo] ?? 0
-            videoCount = counts[.videoFrame] ?? 0
-            faceCount = app.store.faceStats().photos
-            importedFiles = app.imports.allFiles()
+        let store = app.store
+        let imports = app.imports
+        Task.detached(priority: .userInitiated) {
+            let counts = (try? store.counts()) ?? [:]
+            let faces = store.faceStats()
+            let files = imports.allFiles()
+            await MainActor.run {
+                refreshPending = false
+                photoCount = counts[.photo] ?? 0
+                videoCount = counts[.videoFrame] ?? 0
+                faceCount = faces.photos
+                importedFiles = files
+            }
         }
     }
 
