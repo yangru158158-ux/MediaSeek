@@ -128,7 +128,7 @@ struct StatusBanner: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .padding(.horizontal, 12)
-            .background(.regularMaterial)
+            .background(Color(.systemBackground))
     }
 }
 
@@ -178,6 +178,8 @@ struct PeoplePanel: View {
     @State private var assigningSmall = false
     /// 批198:上一步并进去的是哪一组、哪个名字——点错了能马上撤回
     @State private var lastMerge: LastMerge?
+    /// 批204:「把小组划到大组」里点开看大图的那一张
+    @State private var stripHit: DisplayHit?
     private struct LastMerge {
         var name: String
         var refs: [String]       // 打了名字标签的照片(personRefs)
@@ -281,6 +283,7 @@ struct PeoplePanel: View {
                                   onConfirm: { g in confirmGroupNow(g) },
                                   onCombo: { refs, target in comboNow(refs, target: target) })
             }
+            .sheet(item: $stripHit) { hit in DetailSheet(hit: hit) }
             .confirmationDialog("确定清除全部人名标签?", isPresented: $confirmClearTags,
                                 titleVisibility: .visible) {
                 Button("清除全部人名标签", role: .destructive) { clearTags() }
@@ -505,22 +508,33 @@ struct PeoplePanel: View {
         Section {
             ForEach(assignable) { g in
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 12) {
-                        Group {
-                            if let a = thumbAsset(g) {
-                                AssetThumbView(asset: a, pixel: 160)
-                            } else {
-                                Rectangle().fill(Color(.systemGray5))
+                    // 批204(用户 2026-12-01 20:30:「都看不了相片哪知道有没有误报?」):标题那一行点开 = 进这一组的页面
+                    //(全部照片 + 命名 / 排除);下面横着排出这一组的照片,点一张看大图——先看清是谁、有没有混,再点名字
+                    Button {
+                        openGroup = OpenGroup(members: g.members, refs: g.refs, scores: g.scores,
+                                              title: groupTitle(g), withOthers: g.withOthers)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Group {
+                                if let a = thumbAsset(g) {
+                                    AssetThumbView(asset: a, pixel: 160)
+                                } else {
+                                    Rectangle().fill(Color(.systemGray5))
+                                }
                             }
+                            .frame(width: 44, height: 44)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(groupTitle(g)).font(.subheadline).foregroundStyle(.primary)
+                                Text("\(g.refs.count) 张照片 · 点这一行进组里看全部").font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                         }
-                        .frame(width: 44, height: 44)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(groupTitle(g)).font(.subheadline)
-                            Text("\(g.refs.count) 张照片").font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer()
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    photoStrip(g)
                     ForEach(g.members.filter { (m.personNames[$0] ?? "").isEmpty }, id: \.self) { mi in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(g.members.count > 1 ? "\(personDisplay(mi)) 是:" : "这一组是:")
@@ -551,6 +565,28 @@ struct PeoplePanel: View {
             }
         } footer: {
             Text("并进去之后不看像不像,以你点的为准;点错了马上点「撤销上一步」。合影组里有两个人没名字的,分开认。")
+        }
+    }
+
+    /// 这一组的照片横着排(批204):点一张看大图。缩略图资产用的是归组时取好的那份(m.assets),不用再取
+    private func photoStrip(_ g: ComboGroup) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 6) {
+                ForEach(g.refs, id: \.self) { ref in
+                    if let a = m.assets[ref] {
+                        Button {
+                            stripHit = DisplayHit(id: "face-\(ref)", refKey: ref, target: .asset(a),
+                                                  kind: .photo, title: "人物:\(groupTitle(g))", score: 1,
+                                                  date: a.creationDate, color: nil)
+                        } label: {
+                            AssetThumbView(asset: a, pixel: 160)
+                                .frame(width: 76, height: 76)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
         }
     }
 
@@ -857,9 +893,14 @@ struct PeoplePanel: View {
         let after = found?.refs.count ?? 0
         let shown = found.map { groupTitle($0) } ?? r.names.sorted().joined(separator: " × ")
         // 用户 2026-12-01 14:16:「没有说发现存在的组,没有说合并前多少张合并后多少张」
+        // 批204:「并进 63 张 → 228 张」看着不对(220 + 63 ≠ 228)——63 是小组的全部照片,合影 / 与其他人组里的不在单人组里。
+        // 改成报单人组实际新增的张数
+        let added = max(after - r.before, 0)
         m.note(after > 0
                ? (r.before > 0
-                  ? "已有「\(shown)」\(r.before) 张,并进 \(r.moved) 张 → \(after) 张"
+                  ? (added > 0
+                     ? "已有「\(shown)」\(r.before) 张,并进 \(added) 张 → \(after) 张"
+                     : "已有「\(shown)」\(r.before) 张(这 \(r.moved) 张进的是合影 / 与其他人组,单人组没变)")
                   : "新建「\(shown)」:\(after) 张(并入 \(r.moved) 张)")
                : "已把 \(r.moved) 张归到「\(shown)」", sticky: true)
     }
