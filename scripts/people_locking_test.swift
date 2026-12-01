@@ -67,6 +67,16 @@ enum PeopleLockingTest {
                && !other.buckets.contains { $0.members == [0, 1] },
                "模型把照片认成「程玉婷 × 杨如」、里面没有刚出生的球球 → 还是按锁定放回「刚出生的球球 与其他人」;空组去掉")
 
+        // ---- ④b 批207:锁是单人照,模型这回说它是「A × B」(多认出一个人)→ 不动,不跟着进合影
+        let soloStays = PeopleLocking.apply(
+            locks: ["P11": a],
+            to: [.init(members: [0, 8], refs: ["P11"], scores: [0.9], withOthers: false)],
+            nameOf: nameOf, routed: ["P11": .init(named: [0, 8], withOthers: false)])
+        expect(soloStays.kept == 1 && soloStays.promoted.isEmpty
+               && soloStays.buckets.first { $0.members == [8] }?.refs == ["P11"]
+               && !soloStays.buckets.contains { $0.members == [0, 8] },
+               "批207:单人照的锁定不因模型多认出一个人而变(只有锁在「与其他人」的才有例外);腾空的合影组去掉")
+
         // ---- ⑤ 名字对不上任何簇 → 锁定管不了,照片留在模型放的组 ----
         let gone = PeopleLocking.apply(
             locks: ["P6": PeopleLocking.Key(names: ["汉堡"], withOthers: false)],
@@ -106,7 +116,7 @@ enum PeopleLockingTest {
                "两张锁在同一组、被模型分到不同的人 → 都放回「刚出生的球球」;腾空的组去掉")
 
         if failed.isEmpty {
-            print("PASS: 认定后锁定 \(passed) 项断言全部通过(编码 / 放回原组 / 其他人有了名字 / 单人照不动 / 不是超集 / 名字没簇 / 没处理到 / 没锁定不动 / 两张同组)")
+            print("PASS: 认定后锁定 \(passed) 项断言全部通过(编码 / 放回原组 / 其他人有了名字 / 单人照不动 / 不是超集 / 单人照不进合影 / 名字没簇 / 没处理到 / 没锁定不动 / 两张同组)")
         } else {
             print("FAIL: 认定后锁定 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }

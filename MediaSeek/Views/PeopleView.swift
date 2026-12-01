@@ -823,7 +823,9 @@ struct PeoplePanel: View {
 
     /// 两组起了同一个名字:标签和锚都已记好,马上做一次增量归组(簇按锚整簇合并,补认只重算这两组的照片)
     private func mergeNow(_ from: Int, into target: Int) {
-        let name = m.personNames[target] ?? ""
+        // 批207:名字取来源簇(用户刚给它起的那个)——目标簇可能是没名字的、只是按锚算同一个人才被选成合并目标
+        //(他日志 20:35:49「「」两组是同一个人」就是从目标簇取到了空名)
+        let name = m.personNames[from] ?? ""
         IndexingCoordinator.DiagLog.shared.event(
             "人物归组: 「\(name)」两组是同一个人(簇 \(from) → \(target))→ 马上增量归组")
         if !name.isEmpty {
@@ -1490,7 +1492,18 @@ struct PeoplePanel: View {
             names: Self.decideNames(personRefs: nameScope, tags: Self.voteTags(for: allRefs, store: app.store), anchors: anchors).names,
             photoSets: nameScope.mapValues { Set($0) },
             anchors: anchors)
-        m.personNames = naming.kept
+        var namesById = naming.kept
+        // 批207:虚拟簇号(上一轮归组时这个名字没有任何真簇顶着,按锁定的照片立了组)的名字从锁定表还原——
+        // 票选 / 锚不够时也别显示成「未命名#1000000」
+        let lockTable = (try? app.store.peopleLocks()) ?? [:]
+        if !lockTable.isEmpty {
+            for (vid, refs) in nameScope where vid >= 1_000_000 {
+                var counts: [String: Int] = [:]
+                for r in refs { for n in lockTable[r]?.names ?? [] { counts[n, default: 0] += 1 } }
+                if let best = counts.max(by: { $0.value < $1.value }), best.value > 0 { namesById[vid] = best.key }
+            }
+        }
+        m.personNames = namesById
         m.assets = fetched
         m.totalPersons = snap.totalPersons
         m.unknownCount = snap.unknownCount
@@ -1967,6 +1980,22 @@ struct PeoplePanel: View {
                 // 不能重新生成,重新归组也不能变,也只能把新相片加到目前组里」「其他人起名了,就按程玉婷×新名字创建新组啊」):
                 // 套锁定——用户认定过的照片放回认定时的组;唯一例外:锁定时认不出的「其他人」这回有名字了,跟着进合影组
                 var lockPromoted: [String: PeopleLocking.Key] = [:]
+                // 批207(他 21:52 的日志:有名字 13 → 12 → 11 地掉——路人 / 程弟那种小组被模型重新聚散后名字丢了,锁定的照片
+                //「名字对不上簇」12~62 张):用户起过的名字这一轮没有任何簇顶着 → 给它一个虚拟簇号,锁定的照片照样立成他的组
+                let (nameOf, virtualIds, missingNames): ([Int: String], Set<Int>, [String]) = {
+                    var table = names
+                    var ids: Set<Int> = []
+                    let missing = Set(locks.values.flatMap { $0.names }).subtracting(Set(names.values)).sorted()
+                    for (k, n) in missing.enumerated() {
+                        table[1_000_000 + k] = n
+                        ids.insert(1_000_000 + k)
+                    }
+                    return (table, ids, missing)
+                }()
+                if !missingNames.isEmpty {
+                    IndexingCoordinator.DiagLog.shared.event(
+                        "认定后锁定: 这些名字这一轮没有簇顶着(模型重新聚散把名字弄丢了),按锁定的照片立组: \(missingNames.joined(separator: " / "))")
+                }
                 if !locks.isEmpty {
                     var routedByRef: [String: PeopleLocking.Routed] = [:]
                     for (r, d) in decisionsByRef {
@@ -1975,7 +2004,7 @@ struct PeoplePanel: View {
                     let outcome = PeopleLocking.apply(
                         locks: locks,
                         to: ordered.map { PeopleLocking.Bucket(members: $0.members, refs: $0.refs, scores: $0.scores, withOthers: $0.withOthers) },
-                        nameOf: names, routed: routedByRef)
+                        nameOf: nameOf, routed: routedByRef)
                     ordered = outcome.buckets.map { ($0.members, $0.refs, $0.scores, $0.withOthers) }
                     ordered.sort { $0.refs.count > $1.refs.count }
                     lockPromoted = outcome.promoted
@@ -1986,7 +2015,7 @@ struct PeoplePanel: View {
                 if !lockPersons.isEmpty {
                     var entries: [(ref: String, key: PeopleLocking.Key)] = []
                     for g in ordered {
-                        let gn = Set(g.members.compactMap { names[$0] }.filter { !$0.isEmpty })
+                        let gn = Set(g.members.compactMap { nameOf[$0] }.filter { !$0.isEmpty })
                         guard !gn.isDisjoint(with: lockPersons) else { continue }
                         for r in g.refs { entries.append((r, PeopleLocking.Key(names: gn, withOthers: g.withOthers))) }
                     }
@@ -2007,23 +2036,25 @@ struct PeoplePanel: View {
                 // 双词搜索数三者对齐
                 var refsOf: [Int: [String]] = [:]
                 for g in ordered {
-                    for ci in g.members where persons.contains(ci) {
+                    for ci in g.members where persons.contains(ci) || virtualIds.contains(ci) {
                         refsOf[ci, default: []].append(contentsOf: g.refs)
                     }
                 }
                 for ci in refsOf.keys { refsOf[ci] = Array(Set(refsOf[ci] ?? [])).sorted() }
+                // 批207:虚拟簇号的「自己的照片」= 锁定立出来的那组(命名 / 记锚 / 合并候选都用它)
+                for vid in virtualIds { nameScope[vid] = refsOf[vid] ?? [] }
                 // 批195(用户 2026-11-30 夜:「里面为什么还残留青青的名字,去不掉吗,都重新归组过还有残留」):
                 // 名字标签不再对得上归属的就撤——归组后自动补的(auto)、给整组命名时跟着打的(name),
                 // 照片已经不在这位人物的任何一个组里 → 删。用户亲手指定的(photo)永远不动;
                 // 这一版之前打的(没有来源记录)也不动,只由用户在组页面里「清掉旧名字标签」或给整组命名时清
                 var routedByName: [String: Set<String>] = [:]
                 for g in ordered {
-                    for ci in g.members where persons.contains(ci) {
-                        if let n = names[ci] { routedByName[n, default: []].formUnion(g.refs) }
+                    for ci in g.members where persons.contains(ci) || virtualIds.contains(ci) {
+                        if let n = nameOf[ci] { routedByName[n, default: []].formUnion(g.refs) }
                     }
                 }
                 var staleRemoved = 0
-                for n in Set(names.values) {
+                for n in Set(nameOf.values) {
                     let tagged = (try? store.refKeysWithUserTag(n, origins: [VectorStore.TagOrigin.auto, VectorStore.TagOrigin.name])) ?? []
                     let stale = PeopleNaming.residualTagRefs(tag: n, taggedRefs: tagged, keepers: [routedByName[n] ?? []])
                     guard !stale.isEmpty else { continue }
@@ -2140,7 +2171,7 @@ struct PeoplePanel: View {
                         .init(members: $0.members, refs: $0.refs,
                               scores: $0.scores, withOthers: $0.withOthers)
                     },
-                    personRefs: refsOf, totalPersons: persons.count,
+                    personRefs: refsOf, totalPersons: persons.count + virtualIds.count,
                     unknownCount: unknownAlive, savedAt: Date(),
                     reasons: reasonsMap.mapValues { [$0.reason, $0.note] },
                     details: detailsMap, nameScope: nameScope, runId: runId)
@@ -2155,18 +2186,18 @@ struct PeoplePanel: View {
                     model.lastScanAt = Date()
                     UIApplication.shared.isIdleTimerDisabled = false
                     model.groups = outGroups
-                    model.personNames = names
+                    model.personNames = nameOf
                     model.personRefs = refsOf
                     model.nameScope = nameScope
                     model.runId = runId
                     model.assets = fetched
-                    model.totalPersons = persons.count
+                    model.totalPersons = persons.count + virtualIds.count
                     model.unknownCount = unknownAlive
                     model.reasons = reasonsMap
                     model.details = detailsMap
                     // 批197:做完一行(以前只有「→ 马上归组」没有「做完」,页面退出时说不清是做完了还是被掐了)
                     IndexingCoordinator.DiagLog.shared.event(
-                        "人物归组: 做完——\(outGroups.count) 组 / \(persons.count) 人(有名字 \(names.count) 人);补认复用 \(reused.count) 张、重算 \(recomputedCount) 张;耗时 \(Int(Date().timeIntervalSince(t0))) 秒")
+                        "人物归组: 做完——\(outGroups.count) 组 / \(persons.count + virtualIds.count) 人(有名字 \(Set(nameOf.values).count) 人: \(Set(nameOf.values).sorted().joined(separator: " / ")));补认复用 \(reused.count) 张、重算 \(recomputedCount) 张;耗时 \(Int(Date().timeIntervalSince(t0))) 秒")
                     if outGroups.isEmpty {
                         app.notify("没有找到可归组的人脸")
                     } else {
@@ -2727,7 +2758,10 @@ struct ClusterDetailView: View {
     private func mergeTarget(name: String, member mi: Int) -> Int? {
         if let shown = personNames.first(where: { $0.key != mi && $0.value == name })?.key { return shown }
         let anchors = PeopleNaming.loadAnchors()
-        return nameScope.first { $0.key != mi && PeopleNaming.owns(Set($0.value), name: name, anchors: anchors) }?.key
+        // 批207:按锚找到的候选只能是**没名字的**簇——顶着别的名字的簇不算(他日志 20:34:56 把「刚出生的球球」并进了顶着「程弟」的簇)
+        return nameScope.first {
+            $0.key != mi && (personNames[$0.key] ?? "").isEmpty && PeopleNaming.owns(Set($0.value), name: name, anchors: anchors)
+        }?.key
     }
 
     /// 命名弹窗的「命名」(批193):名字已有别的组在用 → 先弹确认(是同一个人才合并——合并后整簇并入、不看像不像,

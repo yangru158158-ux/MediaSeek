@@ -55,7 +55,9 @@ enum PeopleLocking {
     }
 
     /// 套锁定。`locks[ref]` = 用户认定时这张照片所在的组;`routed[ref]` = 模型这次的裁决(没记录 = 模型没处理到这张照片)。
-    /// 结果与字典遍历顺序无关(按照片编号排好再处理)
+    /// 结果与字典遍历顺序无关(按照片编号排好再处理)。
+    /// 批207:例外只对锁在「X 与其他人」的照片成立——单人 / 合影的锁定一律不动(模型多认出一个人也不能把单人照拖进合影);
+    /// 以前单人 / 合影锁定与模型裁决相同的也算成「例外」,日志里每轮报 2000 多张
     static func apply(locks: [String: Key], to buckets: [Bucket], nameOf: [Int: String],
                       routed: [String: Routed]) -> Outcome {
         var clusterOfName: [String: Int] = [:]
@@ -74,8 +76,10 @@ enum PeopleLocking {
             // 名字里有一个这一轮没有簇(那个人的照片都没了)→ 这个组建不出来,锁定管不了
             guard resolved.count == key.names.count, !resolved.isEmpty else { skipped += 1; continue }
             let members = resolved.sorted()
-            // 例外:锁定时认不出的「其他人」这回有名字了——模型认出的有名字人物 ⊇ 锁定的人物,且不再是「与其他人」
-            if let r = routed[ref], !r.withOthers, !r.named.isEmpty, key.names.isSubset(of: nameSet(r.named)) {
+            // 例外(只对锁在「与其他人」的照片):锁定时认不出的「其他人」这回有名字了——
+            // 模型认出的有名字人物 ⊇ 锁定的人物,且不再是「与其他人」
+            if key.withOthers, let r = routed[ref], !r.withOthers, !r.named.isEmpty,
+               key.names.isSubset(of: nameSet(r.named)) {
                 promoted[ref] = Key(names: nameSet(r.named), withOthers: false)
                 continue
             }

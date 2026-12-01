@@ -370,7 +370,8 @@ final class IndexingCoordinator: ObservableObject {
         case .faces: return "正在补人脸数据 · 2路" + (stageNote.isEmpty ? "" : " · \(stageNote)")
         // 批164:同步开头的准备工作挪到后台后,这段(≤1 秒)界面真的渲染得出来了,
         // 带上阶段备注(「正在索引文件 · 正在核对相册」),别说成只在索引文件
-        case .files: return "正在索引文件" + (stageNote.isEmpty ? "" : " · \(stageNote)")
+        // 批207(用户:「一直有一个索引,每次启动都有」):这一段是核对相册 + 按需加载图像模型,不是在索引文件——说清楚
+        case .files: return "正在准备同步" + (stageNote.isEmpty ? "" : " · \(stageNote)")
         case .speech: return "正在转写视频语音"
         // 批170:给截图算分块向量(语义:多词的截图复核用);升级后第一次是一轮较长的后台补算
         case .tiles:
@@ -553,6 +554,13 @@ final class IndexingCoordinator: ObservableObject {
     /// 清掉已删除资产的旧行。只碰数据库(VectorStore 内部串行队列,任意线程可调)、
     /// 系统相册与 UserDefaults,不碰主线程状态——主线程的值(videoFrames、有没有
     /// 人脸模型)由调用方读好传进来
+    /// 批207:同步计划日志里新内容的拍摄日期
+    nonisolated private static let planDateFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm"
+        return f
+    }()
+
     nonisolated private static func planLibrarySync(
         store: VectorStore, photo: PhotoLibraryService,
         forceAll: Bool, hasFaceEmbedder: Bool, videoFrames: Int
@@ -747,8 +755,15 @@ final class IndexingCoordinator: ObservableObject {
         // 批158:图像塔按需加载——真有新照片 / 视频要嵌时才挂上(2GB,冷启动「打开模型」
         // 13 秒;「处理 0」的那几轮同步就不必等它)。挂不上(没装 / 这次进程里挂失败)
         // 下面快扫、视频、富集各段照旧按 imageTowerReady 跳过,下一轮同步再试
+        // 批207:新内容很少时记一行是什么(他日志里每次启动都正好 1 张新截图,要能看出是什么)
         if !newPhotos.isEmpty || !newVideos.isEmpty {
-            stageNote = "正在加载图像模型"
+            let n = newPhotos.count + newVideos.count
+            if n <= 10 {
+                DiagLog.shared.event("同步计划: 新照片 \(newPhotos.count) 张、新视频 \(newVideos.count) 部——"
+                    + (newPhotos.map { "\(String($0.localIdentifier.prefix(8))) \(Self.planDateFmt.string(from: $0.creationDate ?? .distantPast))\($0.mediaSubtypes.contains(.photoScreenshot) ? " 截图" : "")" }
+                        + newVideos.map { "\(String($0.localIdentifier.prefix(8))) \(Self.planDateFmt.string(from: $0.creationDate ?? .distantPast)) 视频" }).joined(separator: " | "))
+            }
+            stageNote = "加载图像模型(要处理 \(n) 张新照片 / 视频)"
             await models.ensureImageTower()
             stageNote = ""
         }
@@ -1027,10 +1042,19 @@ final class IndexingCoordinator: ObservableObject {
         guard !pendingTiles.isEmpty else { return }
         let indexed = (try? store.refKeysWithClipVectors()) ?? []
         let hasTiles = (try? store.refKeysWithTiles()) ?? []
+        // 批207:App 自身的截图不进画面通道(批173),给它们算分块是白算——跳过。用户 2026-12-01 21:53
+        //「一直有一个索引,每次启动都有」:他每次启动前都刚截了 App 的图,日志里每轮都是这一张截图在算分块
+        let appSelf = store.appSelfRefs()
+        if !appSelf.isEmpty, !pendingTiles.isEmpty {
+            let skipped = pendingTiles.filter { appSelf.contains($0.localIdentifier) }.count
+            if skipped > 0 {
+                DiagLog.shared.event("相位:截图分块 App 自身的截图 \(skipped) 张不算(它们不进画面通道)")
+            }
+        }
         var seen = Set<String>()
         let pending = pendingTiles.filter { asset in
             let id = asset.localIdentifier
-            guard indexed.contains(id), !hasTiles.contains(id), !seen.contains(id) else { return false }
+            guard indexed.contains(id), !hasTiles.contains(id), !seen.contains(id), !appSelf.contains(id) else { return false }
             seen.insert(id)
             return true
         }
