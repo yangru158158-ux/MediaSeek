@@ -3133,7 +3133,11 @@ struct ExcludedPhotosView: View {
                     .frame(height: 120)
                     .clipped()
                     .cornerRadius(8)
-                    .onTapGesture { if !selecting { selectedHit = hit(item) } }
+                    .onTapGesture {
+                        // 批208(用户 22:35:「选不了啦」):以前复选模式下缩略图自己的点按把点击吃掉、什么都不做,
+                        // 只有格子下半截能勾——缩略图在复选模式下也勾选
+                        if selecting { toggle(item.ref) } else { selectedHit = hit(item) }
+                    }
                 if selecting {
                     Image(systemName: on ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
@@ -3242,7 +3246,7 @@ struct ExcludedPhotosView: View {
             try app.store.unblockFacePhotos(refs)
             for r in refs { removeRow(r); selected.remove(r) }
             restoredAny = true
-            if selected.isEmpty { selecting = false }
+            // 批208(用户:「操作一次一给退出了」):处理完留在复选模式,接着勾下一批
             onChanged?()
             IndexingCoordinator.DiagLog.shared.event(
                 "人物归组: 恢复 \(refs.count) 张已排除的照片(\(refs.sorted().prefix(8).map { String($0.prefix(8)) }.joined(separator: " ")))→ 关掉「已排除的照片」时增量归组")
@@ -3289,7 +3293,6 @@ struct ExcludedPhotosView: View {
                 }
             }
             selected = []
-            selecting = false
             onChanged?()
             IndexingCoordinator.DiagLog.shared.event(
                 "人物归组: \(hidden ? "隐藏" : "取消隐藏") \(refs.count) 张已排除的照片(\(refs.sorted().prefix(8).map { String($0.prefix(8)) }.joined(separator: " ")))(不参与归组不变,不用重新归组)")
@@ -3322,7 +3325,6 @@ struct ExcludedPhotosView: View {
                 await MainActor.run {
                     for r in refs { removeRow(r); selected.remove(r) }
                     busy = false
-                    if selected.isEmpty { selecting = false }
                     onChanged?()
                     IndexingCoordinator.DiagLog.shared.event(
                         "人物归组: 已排除照片 删除完成——相册里删掉 \(inLibrary) 张,名单去掉 \(refs.count) 张")
