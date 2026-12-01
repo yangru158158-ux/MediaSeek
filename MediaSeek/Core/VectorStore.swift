@@ -89,6 +89,9 @@ final class VectorStore {
         // name = 给整组命名时跟着打上的;auto = 归组完成后自动补的。残留清理只动 name / auto,photo 永远保留;
         // 没有记录的行是这一版之前打的(旧),不自动删,只在用户给整组命名时按「不是亲手指定的」清
         try exec("CREATE TABLE IF NOT EXISTS user_tag_origin(ref_key TEXT NOT NULL, tag TEXT NOT NULL, origin TEXT NOT NULL, PRIMARY KEY(ref_key, tag))")
+        // 批202(用户 2026-12-01:「认定完除非用户改名或者排除才能修改,否则这个归组内容不能变,模型只能往里加内容」):
+        // 认定后锁定——照片 → 认定时所在的组(人物名字排序后用 U+001F 隔开 + 是否「与其他人」)。归组做完 PeopleLocking.apply 套上
+        try exec("CREATE TABLE IF NOT EXISTS people_lock(ref_key TEXT NOT NULL PRIMARY KEY, names TEXT NOT NULL, others INTEGER NOT NULL DEFAULT 0)")
         // 一次性迁移:132 版人脸对齐几何错误(变换顺序反+y 轴未翻转),全部对齐图
         // 是黑图、人脸嵌入彼此相同(36 张脸归一组实锤)——清空脸向量与记账,
         // 下一次同步自动全量重嵌(走修复后的对齐)
@@ -930,6 +933,10 @@ final class VectorStore {
         defer { sqlite3_finalize(stmt5) }
         sqlite3_bind_text(stmt5, 1, refKey, -1, Self.transient)
         sqlite3_step(stmt5)
+        let stmt6 = try prepare("DELETE FROM people_lock WHERE ref_key = ?")
+        defer { sqlite3_finalize(stmt6) }
+        sqlite3_bind_text(stmt6, 1, refKey, -1, Self.transient)
+        sqlite3_step(stmt6)
     } }
 
     func deleteUserTag(refKey: String, tag: String) throws { try serialized {
@@ -1044,6 +1051,78 @@ final class VectorStore {
         let origin = try prepare("DELETE FROM user_tag_origin")
         defer { sqlite3_finalize(origin) }
         sqlite3_step(origin)
+        let lock = try prepare("DELETE FROM people_lock")
+        defer { sqlite3_finalize(lock) }
+        sqlite3_step(lock)
+    } }
+
+    // MARK: - 认定后锁定(批202,表 people_lock)
+
+    /// 全部锁定(或一批照片的):照片编号 → 认定时所在的组。空结果 = 还没人认定过
+    func peopleLocks(refs: [String]? = nil) throws -> [String: PeopleLocking.Key] { try serialized {
+        var out: [String: PeopleLocking.Key] = [:]
+        guard let db else { return out }
+        func read(_ stmt: OpaquePointer?) {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let r = sqlite3_column_text(stmt, 0), let n = sqlite3_column_text(stmt, 1),
+                      let k = PeopleLocking.Key(joined: String(cString: n), withOthers: sqlite3_column_int(stmt, 2) != 0) else { continue }
+                out[String(cString: r)] = k
+            }
+        }
+        if let refs {
+            guard !refs.isEmpty else { return out }
+            for chunkStart in stride(from: 0, to: refs.count, by: 400) {
+                let part = Array(refs[chunkStart..<min(chunkStart + 400, refs.count)])
+                let marks = String(repeating: "?,", count: part.count)
+                let stmt = try prepare("SELECT ref_key, names, others FROM people_lock WHERE ref_key IN (\(marks.dropLast()))")
+                defer { sqlite3_finalize(stmt) }
+                for (i, id) in part.enumerated() {
+                    sqlite3_bind_text(stmt, Int32(i + 1), id, -1, Self.transient)
+                }
+                read(stmt)
+            }
+        } else {
+            let stmt = try prepare("SELECT ref_key, names, others FROM people_lock")
+            defer { sqlite3_finalize(stmt) }
+            read(stmt)
+        }
+        return out
+    } }
+
+    /// 记锁定(同一张照片以最后一次为准)
+    func setPeopleLocks(_ entries: [(ref: String, key: PeopleLocking.Key)]) throws { try serialized {
+        guard let db else { return }
+        let stmt = try prepare("INSERT OR REPLACE INTO people_lock(ref_key, names, others) VALUES(?, ?, ?)")
+        defer { sqlite3_finalize(stmt) }
+        for e in entries {
+            sqlite3_reset(stmt)
+            sqlite3_bind_text(stmt, 1, e.ref, -1, Self.transient)
+            sqlite3_bind_text(stmt, 2, e.key.joined, -1, Self.transient)
+            sqlite3_bind_int(stmt, 3, e.key.withOthers ? 1 : 0)
+            guard sqlite3_step(stmt) == SQLITE_DONE else { throw MSError("认定后的锁定写不进库") }
+        }
+    } }
+
+    /// 去掉一批照片的锁定(排除 / 拆出 / 撤销上一步)
+    func clearPeopleLocks(refs: [String]) throws { try serialized {
+        guard let db, !refs.isEmpty else { return }
+        for chunkStart in stride(from: 0, to: refs.count, by: 400) {
+            let part = Array(refs[chunkStart..<min(chunkStart + 400, refs.count)])
+            let marks = String(repeating: "?,", count: part.count)
+            let stmt = try prepare("DELETE FROM people_lock WHERE ref_key IN (\(marks.dropLast()))")
+            defer { sqlite3_finalize(stmt) }
+            for (i, id) in part.enumerated() {
+                sqlite3_bind_text(stmt, Int32(i + 1), id, -1, Self.transient)
+            }
+            sqlite3_step(stmt)
+        }
+    } }
+
+    /// 清掉全部锁定(清除全部人名标签时)
+    func clearAllPeopleLocks() throws { try serialized {
+        let stmt = try prepare("DELETE FROM people_lock")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_step(stmt)
     } }
 
     /// 保存 OCR 文字(每资产一行,重复覆盖)。

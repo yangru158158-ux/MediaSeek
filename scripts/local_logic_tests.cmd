@@ -105,6 +105,12 @@ if errorlevel 1 echo [FAIL] compile error & exit /b 1
 "%TEMP%\mediaseek_incremental_test.exe"
 if errorlevel 1 exit /b 1
 
+echo == People locking assertions (batch 202, local swiftc) ==
+swiftc -O -o "%TEMP%\mediaseek_people_locking_test.exe" scripts\people_locking_test.swift MediaSeek\Core\PeopleLocking.swift
+if errorlevel 1 echo [FAIL] compile error & exit /b 1
+"%TEMP%\mediaseek_people_locking_test.exe"
+if errorlevel 1 exit /b 1
+
 echo == Same-name merge 21 assertions (batch 184/186, local swiftc + Accelerate stub) ==
 if not exist "%TEMP%\mediaseek_win_stubs\Accelerate.swiftmodule" (
   if not exist "%TEMP%\mediaseek_win_stubs" mkdir "%TEMP%\mediaseek_win_stubs"

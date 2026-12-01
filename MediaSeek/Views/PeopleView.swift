@@ -100,6 +100,8 @@ final class PeopleModel: ObservableObject {
     /// 合并完多少张啦」)——归组做完时按它算出「原来 M 张 → 现在 K 张」。
     /// 批201:按人物名字的**集合**找组,不按标题——标题里人物的顺序是簇号顺序,他写「青青×红扬×杨如」对不上「红扬 × 杨如 × 青青」
     var pendingReport: (names: Set<String>, moved: Int, before: Int)?
+    /// 批202:用户刚认定过的人物(点名字并进去 / 命名后合并)——这一轮归组做完,把他的照片按归组出来的组锁定
+    var pendingLockPersons: Set<String> = []
     /// sticky = 不自动消失(操作结果要留到他看到;批200);普通状态句 6 秒后消失
     func note(_ text: String, sticky: Bool = false) {
         statusNote = text
@@ -274,7 +276,9 @@ struct PeoplePanel: View {
                 ClusterDetailView(group: item, personNames: $m.personNames, people: m,
                                   onExclude: { refs in excludeNow(refs) },
                                   onMerge: { from, into in mergeNow(from, into: into) },
-                                  onDetach: { refs in detachNow(refs) },
+                                  onDetach: { refs, name in detachNow(refs, name: name) },
+                                  onNamed: { mi in lockPersonNow(mi) },
+                                  onConfirm: { g in confirmGroupNow(g) },
                                   onCombo: { refs, target in comboNow(refs, target: target) })
             }
             .confirmationDialog("确定清除全部人名标签?", isPresented: $confirmClearTags,
@@ -521,7 +525,7 @@ struct PeoplePanel: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(g.members.count > 1 ? "\(personDisplay(mi)) 是:" : "这一组是:")
                                 .font(.caption2).foregroundStyle(.secondary)
-                            nameChips { assignSmallMember(mi, as: $0) }
+                            nameChips { assignSmallMember(mi, as: $0, in: g) }
                         }
                     }
                     if g.members.isEmpty {
@@ -581,7 +585,7 @@ struct PeoplePanel: View {
     /// 等同于在组里点「命名」写这个名字(这个簇现在没有名字,所以没有改名那段)——给它的全部照片打上名字标签(来源 name)、
     /// 撤别的有名人物在这些照片上的残留标签(不是亲手指定的、也不在那些人物自己的组里;与 ClusterDetailView.commitName 同一套)、
     /// 记锚;马上增量归组,与同名的大组整簇并进(不看像不像)。不弹确认:点错了「撤销上一步」
-    private func assignSmallMember(_ mi: Int, as name: String) {
+    private func assignSmallMember(_ mi: Int, as name: String, in g: ComboGroup) {
         guard !m.scanning, !assigningSmall else { return }
         let refs = m.personRefs[mi] ?? []
         guard !refs.isEmpty, (m.personNames[mi] ?? "").isEmpty else { return }
@@ -590,6 +594,12 @@ struct PeoplePanel: View {
         let refSet = Set(refs)
         let shown = personDisplay(mi)
         let others = self.othersRouted(exclude: [name])
+        // 批202:他点名字的这一组是「X 与其他人」→ 这一组的照片就锁定为这些人、不再带「与其他人」
+        //(用户 14:29:「命名做完不需要调用模型判断…就生成新组名,而不是…又被生成路人与其他人」)
+        if g.withOthers {
+            let names = Set(g.members.map { $0 == mi ? name : (m.personNames[$0] ?? "") }.filter { !$0.isEmpty })
+            try? app.store.setPeopleLocks(g.refs.map { (ref: $0, key: PeopleLocking.Key(names: names, withOthers: false)) })
+        }
         Task {
             do {
                 try await app.addUserTag(name, toRefs: refs, origin: VectorStore.TagOrigin.name)
@@ -603,6 +613,7 @@ struct PeoplePanel: View {
                     m.personNames[mi] = name
                     lastMerge = LastMerge(name: name, refs: refs, coreRefs: coreRefs, shown: shown)
                     m.pendingReport = (names: [name], moved: refs.count, before: groupCount(names: [name]))
+                    m.pendingLockPersons.insert(name)   // 批202:并完之后按归组出来的组锁定这个人物
                     m.note("正在把「\(shown)」(\(refs.count) 张)并进「\(name)」…")
                     start()
                 }
@@ -617,6 +628,7 @@ struct PeoplePanel: View {
         guard !m.scanning, !assigningSmall, let last = lastMerge else { return }
         lastMerge = nil
         m.pendingReport = nil
+        try? app.store.clearPeopleLocks(refs: last.refs)   // 批202:撤回时这个小组的锁定也去掉
         Task {
             do {
                 try app.store.deleteUserTag(last.name, refs: last.refs)
@@ -638,6 +650,8 @@ struct PeoplePanel: View {
     private func clearTags() {
         do {
             try app.store.deleteAllUserTags()
+            // 批202:锁定一并清掉
+            try app.store.clearAllPeopleLocks()
             // 批185:名字的锚(用户亲自命名过哪些组)一并清掉,否则下次起名还会被旧锚定回去
             PeopleNaming.clearAnchors()
             m.personNames = [:]
@@ -664,8 +678,94 @@ struct PeoplePanel: View {
         let shown = refs.sorted().prefix(8).map { String($0.prefix(8)) }.joined(separator: " ")
         IndexingCoordinator.DiagLog.shared.event(
             "人物归组: 移出 \(refs.count) 张照片(\(shown))→ 马上增量归组")
+        try? app.store.clearPeopleLocks(refs: refs)   // 批202:排除的照片不再锁定
         dropFromOpenGroup(refs)
         start()
+    }
+
+    /// 用户在这一组页面给人物认定之后(批202;用户 14:29:「命名路人做完不需要调用模型判断…就生成新组名,而不是…又被生成
+    /// 路人与其他人…用户操作不要再被模型修改这是原则」):这一组的照片锁定为这些人、不再带「与其他人」;
+    /// 是「X 与其他人」的话界面上马上并进同名的不带「与其他人」的组,并把快照存一遍(没有归组跟着跑的那种命名)
+    private func confirmGroupNow(_ g: OpenGroup) {
+        let names = Set(g.members.compactMap { m.personNames[$0] }.filter { !$0.isEmpty })
+        guard !names.isEmpty else { return }
+        try? app.store.setPeopleLocks(g.refs.map { (ref: $0, key: PeopleLocking.Key(names: names, withOthers: false)) })
+        guard g.withOthers, let live = m.groups.first(where: { Set($0.members) == Set(g.members) && $0.withOthers && !Set($0.refs).isDisjoint(with: Set(g.refs)) }) else { return }
+        foldGroupNow(live)
+        persistGroups()
+    }
+
+    /// 把一个「与其他人」组并进同人物的不带「与其他人」的组(只在界面上;m.groups 换一份新的,编号沿用)
+    private func foldGroupNow(_ g: ComboGroup) {
+        let names = Set(g.members.compactMap { m.personNames[$0] }.filter { !$0.isEmpty })
+        let gone = Set(g.refs)
+        var out: [ComboGroup] = []
+        for x in m.groups {
+            if x.withOthers && Set(x.members) == Set(g.members) && Set(x.refs) == gone { continue }
+            let kept = x.refs.enumerated().filter { !gone.contains($0.element) }
+            let refs = kept.map { $0.element }
+            guard !refs.isEmpty else { continue }
+            let scores = kept.map { x.scores.indices.contains($0.offset) ? x.scores[$0.offset] : Float(1) }
+            out.append(ComboGroup(id: x.id, members: x.members, refs: refs, scores: scores, withOthers: x.withOthers))
+        }
+        if let i = out.firstIndex(where: { Set($0.members) == Set(g.members) && !$0.withOthers }) {
+            out[i] = ComboGroup(id: out[i].id, members: out[i].members, refs: out[i].refs + g.refs,
+                                scores: out[i].scores + g.scores, withOthers: false)
+        } else {
+            out.append(ComboGroup(id: (out.map { $0.id }.max() ?? -1) + 1, members: g.members,
+                                  refs: g.refs, scores: g.scores, withOthers: false))
+        }
+        out.sort { $0.refs.count > $1.refs.count }
+        m.groups = out
+        refreshOpenGroup()   // 正在看的那一页跟着变成「路人」
+        IndexingCoordinator.DiagLog.shared.event(
+            "人物归组: 「\(names.sorted().joined(separator: " × "))」这一组(\(g.refs.count) 张,与其他人)并进同名的不带「与其他人」的组(用户认定,不再带「与其他人」)")
+    }
+
+    /// 把现在界面上的结果存成快照(与归组结束时存的同一格式;没有归组跟着跑的改动也要活得过重启)
+    private func persistGroups() {
+        let saltModel = "a26-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))"
+        let ver = app.store.peopleFingerprint(extra: saltModel)
+        let snap = PeopleSnapshot(
+            groups: m.groups.map { .init(members: $0.members, refs: $0.refs, scores: $0.scores, withOthers: $0.withOthers) },
+            personRefs: m.personRefs, totalPersons: m.totalPersons, unknownCount: m.unknownCount, savedAt: m.lastScanAt,
+            reasons: m.reasons.mapValues { [$0.reason, $0.note] }, details: m.details, nameScope: m.nameScope,
+            runId: m.runId.isEmpty ? nil : m.runId)
+        if let data = try? JSONEncoder().encode(snap) {
+            try? app.store.savePeopleResults(json: String(decoding: data, as: UTF8.self), ver: ver)
+        }
+    }
+
+    /// 给人物起名 / 改名之后(没有归组的那种;批202):把他现在各个组里的照片按现在的组锁定。
+    /// 改名时旧名字的锁定被新的覆盖(同一张照片以最后一次为准)
+    private func lockPersonNow(_ mi: Int) {
+        var entries: [(ref: String, key: PeopleLocking.Key)] = []
+        for g in m.groups where g.members.contains(mi) {
+            let gn = Set(g.members.compactMap { m.personNames[$0] }.filter { !$0.isEmpty })
+            guard !gn.isEmpty else { continue }
+            for r in g.refs { entries.append((r, PeopleLocking.Key(names: gn, withOthers: g.withOthers))) }
+        }
+        do {
+            if !entries.isEmpty { try app.store.setPeopleLocks(entries) }
+        } catch { app.fail(error) }
+        IndexingCoordinator.DiagLog.shared.event(
+            "认定后锁定: 用户给簇 \(mi) 起名「\(m.personNames[mi] ?? "")」,按现在的组锁定 \(entries.count) 张照片")
+    }
+
+    /// 升级后第一次打开(批202):已命名的人物现在各个组里的照片,按现在的组锁定——他之前认定的也要「不能变」。
+    /// 没名字的人物、「不确定人物」「未命名人物的合影」不锁(模型照旧给它们找位置)
+    private func lockNamedNow() {
+        var entries: [(ref: String, key: PeopleLocking.Key)] = []
+        for g in m.groups {
+            let gn = Set(g.members.compactMap { m.personNames[$0] }.filter { !$0.isEmpty })
+            guard !gn.isEmpty, gn.count == g.members.count else { continue }
+            for r in g.refs { entries.append((r, PeopleLocking.Key(names: gn, withOthers: g.withOthers))) }
+        }
+        do {
+            if !entries.isEmpty { try app.store.setPeopleLocks(entries) }
+        } catch { app.fail(error) }
+        IndexingCoordinator.DiagLog.shared.event(
+            "认定后锁定: 升级后第一次打开,已命名人物的照片按现在的组锁定 \(entries.count) 张")
     }
 
     /// 两组起了同一个名字:标签和锚都已记好,马上做一次增量归组(簇按锚整簇合并,补认只重算这两组的照片)
@@ -675,14 +775,27 @@ struct PeoplePanel: View {
             "人物归组: 「\(name)」两组是同一个人(簇 \(from) → \(target))→ 马上增量归组")
         if !name.isEmpty {
             m.pendingReport = (names: [name], moved: m.personRefs[from]?.count ?? 0, before: groupCount(names: [name]))
+            m.pendingLockPersons.insert(name)   // 批202:并完之后按归组出来的组锁定
         }
         start()
     }
 
     /// 从本人里拆出照片(批193):标签和锚都已去掉,马上做一次增量归组
-    private func detachNow(_ refs: [String]) {
+    private func detachNow(_ refs: [String], name: String) {
         let shown = refs.sorted().prefix(8).map { String($0.prefix(8)) }.joined(separator: " ")
         IndexingCoordinator.DiagLog.shared.event("人物归组: 拆出 \(refs.count) 张照片(\(shown))→ 马上增量归组")
+        // 批202:锁定里去掉这个名字;只剩它一个的,锁定整个去掉(照片回到模型说了算)
+        if let locks = try? app.store.peopleLocks(refs: refs), !locks.isEmpty {
+            var entries: [(ref: String, key: PeopleLocking.Key)] = []
+            var clear: [String] = []
+            for (r, k) in locks {
+                var names = k.names
+                names.remove(name)
+                if names.isEmpty { clear.append(r) } else { entries.append((r, PeopleLocking.Key(names: names, withOthers: k.withOthers))) }
+            }
+            try? app.store.clearPeopleLocks(refs: clear)
+            try? app.store.setPeopleLocks(entries)
+        }
         dropFromOpenGroup(refs)
         start()
     }
@@ -694,6 +807,9 @@ struct PeoplePanel: View {
             "人物归组: 指定 \(refs.count) 张照片是「\(target)」(\(shown))→ 马上增量归组")
         m.pendingReport = (names: Set(target.components(separatedBy: " × ")), moved: refs.count,
                            before: groupCount(names: Set(target.components(separatedBy: " × "))))
+        // 批202:亲手指定的照片同时锁定在这个组(只有改名 / 排除 / 重新命名能动它)
+        let targetNames = Set(target.components(separatedBy: " × "))
+        try? app.store.setPeopleLocks(refs.map { (ref: $0, key: PeopleLocking.Key(names: targetNames, withOthers: false)) })
         dropFromOpenGroup(refs)
         start()
     }
@@ -802,6 +918,8 @@ struct PeoplePanel: View {
                 await MainActor.run {
                     assigningSmall = false
                     m.pendingReport = (names: [name], moved: refs.count, before: groupCount(names: [name]))
+                    // 批202:这几张是他认定的,锁定在那个人的组
+                    try? app.store.setPeopleLocks(refs.map { (ref: $0, key: PeopleLocking.Key(names: [name], withOthers: false)) })
                     m.note("正在把 \(refs.count) 张照片并进「\(name)」…")
                     start()
                 }
@@ -1325,6 +1443,11 @@ struct PeoplePanel: View {
         }
         m.reasons = hydrated
         m.details = snap.details ?? [:]
+        // 批202:升级后第一次打开——已命名人物现在各个组里的照片按现在的组锁定(他之前认定的也要「不能变」)
+        if !UserDefaults.standard.bool(forKey: "peopleLockV1") {
+            UserDefaults.standard.set(true, forKey: "peopleLockV1")
+            lockNamedNow()
+        }
         // 批193:旧快照(没有编号)给一个对不上任何缓存行的编号——旧缓存行不敢接着用(见 start() 里 cacheVer 处的说明),
         // 升级后第一次全量;之后每份快照都带编号
         m.runId = snap.runId ?? PeopleIncremental.legacyRunId
@@ -1429,6 +1552,9 @@ struct PeoplePanel: View {
         // a20→a21=第四十九批掩码修复激活 SigLIP 兜底层,见上)
         let saltModel = "a26-m\(UserDefaults.standard.integer(forKey: "faceModelSize"))"
         let diagOn = diagnosticsOn
+        // 批202:认定后锁定——这一轮做完要锁定的人物(用户刚认定过的)
+        let lockPersons = m.pendingLockPersons
+        m.pendingLockPersons = []
         let t0 = Date()   // 批197:完成行里报耗时
         let ver = store.peopleFingerprint(extra: saltModel)
         // 批188(用户 2026-11-30:「要你设计马上生效,马上做到增量扫描,做完增量再退出」):合影补认缓存改按
@@ -1722,9 +1848,13 @@ struct PeoplePanel: View {
                 }
                 let blockedRefs = Set(app.store.blockedFacePhotoStates().map { $0.ref })
                 // 亲手指定过、库里却没有任何簇的脸的照片,缩略图也要取得回来
+                // 批202:认定后锁定(表 people_lock):用户认定过的照片,归组做完放回认定时的组;库里没它的脸也要取得回缩略图
+                let locks = (try? store.peopleLocks()) ?? [:]
                 let manualFetch = PHAsset.fetchAssets(
-                    withLocalIdentifiers: manualKeys.keys.filter { fetched[$0] == nil && !blockedRefs.contains($0) }, options: nil)
+                    withLocalIdentifiers: (Array(manualKeys.keys) + Array(locks.keys)).filter { fetched[$0] == nil && !blockedRefs.contains($0) },
+                    options: nil)
                 manualFetch.enumerateObjects { a, _, _ in fetched[a.localIdentifier] = a }
+                var decisionsByRef: [String: PeopleRouting.Decision] = [:]
                 for (r, cs) in refClusters {
                     let libKey = cs.intersection(persons)
                     let rec = recovered[r]
@@ -1736,6 +1866,7 @@ struct PeoplePanel: View {
                     if let manual = manualKeys[r], !blockedRefs.contains(r) {
                         decision = PeopleRouting.byManualTags(key: manual, unexplained: rec?.unexplained ?? 0)
                     }
+                    decisionsByRef[r] = decision
                     let best = cs.compactMap { clusterBest[$0]?[r] }.max() ?? Float(1)
                     switch decision.bucket {
                     case .unknown:
@@ -1774,6 +1905,40 @@ struct PeoplePanel: View {
                 }
                 // 按组内照片数降序(用户指定)
                 ordered.sort { $0.refs.count > $1.refs.count }
+                // 批202(用户 2026-12-01:「认定完除非用户改名或者排除才能修改,否则这个归组内容不能变,模型只能往里加内容,
+                // 不能重新生成,重新归组也不能变,也只能把新相片加到目前组里」「其他人起名了,就按程玉婷×新名字创建新组啊」):
+                // 套锁定——用户认定过的照片放回认定时的组;唯一例外:锁定时认不出的「其他人」这回有名字了,跟着进合影组
+                var lockPromoted: [String: PeopleLocking.Key] = [:]
+                if !locks.isEmpty {
+                    var routedByRef: [String: PeopleLocking.Routed] = [:]
+                    for (r, d) in decisionsByRef {
+                        routedByRef[r] = PeopleLocking.Routed(named: d.key, withOthers: d.bucket == .others)
+                    }
+                    let outcome = PeopleLocking.apply(
+                        locks: locks,
+                        to: ordered.map { PeopleLocking.Bucket(members: $0.members, refs: $0.refs, scores: $0.scores, withOthers: $0.withOthers) },
+                        nameOf: names, routed: routedByRef)
+                    ordered = outcome.buckets.map { ($0.members, $0.refs, $0.scores, $0.withOthers) }
+                    ordered.sort { $0.refs.count > $1.refs.count }
+                    lockPromoted = outcome.promoted
+                    IndexingCoordinator.DiagLog.shared.event(
+                        "认定后锁定: 锁定 \(locks.count) 张 → 放回认定时的组 \(outcome.kept) 张、「其他人」有了名字进合影组 \(outcome.promoted.count) 张、名字对不上簇 \(outcome.skipped) 张")
+                }
+                // 用户刚认定过的人物:按这一轮归组出来的组,锁定他的全部照片
+                if !lockPersons.isEmpty {
+                    var entries: [(ref: String, key: PeopleLocking.Key)] = []
+                    for g in ordered {
+                        let gn = Set(g.members.compactMap { names[$0] }.filter { !$0.isEmpty })
+                        guard !gn.isDisjoint(with: lockPersons) else { continue }
+                        for r in g.refs { entries.append((r, PeopleLocking.Key(names: gn, withOthers: g.withOthers))) }
+                    }
+                    if !entries.isEmpty { try store.setPeopleLocks(entries) }
+                    IndexingCoordinator.DiagLog.shared.event(
+                        "认定后锁定: 用户刚认定了「\(lockPersons.sorted().joined(separator: "、"))」,按这一轮归组的组锁定 \(entries.count) 张照片")
+                }
+                if !lockPromoted.isEmpty {
+                    try store.setPeopleLocks(lockPromoted.map { (ref: $0.key, key: $0.value) })
+                }
                 // 名字已在路由之前判定(批185,见上「名字判定沿用入库簇口径」)
                 // 第四十二批:命名打标签范围 = 该人参与的全部归组照片,按路由
                 // key 反查。此前取 scan 期 clusterRefSets,补认救回进组合组的
@@ -2046,8 +2211,13 @@ struct ClusterDetailView: View {
     var onExclude: (([String]) -> Void)?
     /// 两组起了同一个名字后的回调(批187 / 188:父级马上做一次增量归组)
     var onMerge: ((Int, Int) -> Void)?
-    /// 从本人里拆出照片后的回调(批193:父级马上做一次增量归组)
-    var onDetach: (([String]) -> Void)?
+    /// 从本人里拆出照片后的回调(批193:父级马上做一次增量归组);第二个参数 = 拆的是哪个名字(批202:锁定里去掉它)
+    var onDetach: (([String], String) -> Void)?
+    /// 给人物起名 / 改名之后(没有归组的那种;批202:父级按现在的组锁定他的照片)
+    var onNamed: ((Int) -> Void)?
+    /// 用户在这一组页面给人物认定之后(批202):这一组的照片锁定为这些人、不再带「与其他人」(他命名「路人」
+    /// 就该得到「路人」,不是又被模型摆回「路人 与其他人」);传的是这一页的组
+    var onConfirm: ((OpenGroup) -> Void)?
     /// 把一组指定成「A×B」合影 / 给所选照片命名后的回调(批195 / 196:父级马上做一次增量归组);
     /// 第二个参数 = 目标组的名字(批200:归组做完由父页面报「原来 M 张 → 现在 K 张」)
     var onCombo: (([String], String) -> Void)?
@@ -2456,7 +2626,7 @@ struct ClusterDetailView: View {
                     excluding = false
                     selected = []
                     people.note("已把 \(refs.count) 张照片从「\(name)」里拆出,正在增量归组…")
-                    onDetach?(refs)
+                    onDetach?(refs, name)
                     stayForRegroup()
                 }
             } catch {
@@ -2645,6 +2815,8 @@ struct ClusterDetailView: View {
         }
         Task {
             do {
+                // 批202:改名前记下哪些照片带着这个人物的「亲手指定」——改名后新名字要保持亲手指定(否则就只剩模型说了算)
+                let manualOld = cleanup.map { c in Set((try? app.store.refKeysWithUserTag(c, origins: [VectorStore.TagOrigin.photo])) ?? []) } ?? []
                 if let cleanup {
                     try app.store.deleteUserTag(cleanup, refs: refs)
                     // 批193:别的组的照片上残留的旧名字标签(以前归组后自动补上去的,「汉堡」那 8 张那种)一并清掉。
@@ -2659,6 +2831,10 @@ struct ClusterDetailView: View {
                 }
                 // 批量通道:向量只嵌一次(此前逐张推理,命名两千张要几十分钟)
                 try await app.addUserTag(name, toRefs: refs, origin: VectorStore.TagOrigin.name)
+                let keepManual = manualOld.intersection(refSet).sorted()
+                if !keepManual.isEmpty {
+                    try await app.addUserTag(name, toRefs: keepManual, origin: VectorStore.TagOrigin.photo)
+                }
                 // 批195(用户:「里面为什么还残留青青的名字,去不掉吗,都重新归组过还有残留」):
                 // 这组照片上别的有名人物的名字,不是亲手指定的、也不在那些人物的组里 → 撤。
                 //(「未命名#19」顶着「青青」那种:给这组起名之后,「青青」就不该还在)
@@ -2684,11 +2860,13 @@ struct ClusterDetailView: View {
                     applying = false
                     personNames[mi] = name
                     namingMember = nil
+                    onConfirm?(group)
                     if let mergeInto {
                         people.note("正在把这一组并进「\(name)」…")
                         onMerge?(mi, mergeInto)
                         stayForRegroup()
                     } else {
+                        onNamed?(mi)
                         people.note(cleanup != nil
                                    ? "已把「\(cleanup)」改名为「\(name)」(\(refs.count) 张照片)"
                                    : "已给 \(refs.count) 张照片打上「\(name)」标签,搜索「\(name)」即可找到")
