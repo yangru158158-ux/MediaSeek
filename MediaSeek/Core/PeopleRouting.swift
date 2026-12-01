@@ -62,13 +62,14 @@ enum PeopleRouting {
 
     /// 亲手指定的名字优先(批195;用户 2026-11-30 夜:「不可能靠人脸识别正确划分、只能我手动」):
     /// 照片上带着用户亲手打的人物名字(key = 这些人物簇)——归组时不再看人脸识别认出了谁。
-    /// 一个名字 → 他的组(还有认不出的同行脸时进「与其他人」);不止一个 → 这些人的合影组。
-    /// key 为空不该走到这里,按「不确定人物」
+    /// 一个名字 → 他的组;不止一个 → 这些人的合影组。
+    /// 批199(用户 2026-12-01:「我已经命名刚出生的球球,而且选择了全部相片,你就该取消这个组,把所有人物合并到刚出生的球球」):
+    /// 亲手打了一个名字的照片**一律进他的组**,不再因为「还有认不出的同行脸」拆进「与其他人」——
+    /// 用户说了这几张是谁就是谁(医院里球球 + 医生护士那 4 张,他全选点名「刚出生的球球」,却落回了「刚出生的球球 与其他人」)。
+    /// 自动认出来的「与其他人」照旧不动(「其他人可能认错,杨如 / 程玉婷的侧脸出现时就被当成其他人」,所以不能自动并进本人组)。
+    /// `unexplained` 留着是调用方顺手传的,这里不再用。key 为空不该走到这里,按「不确定人物」
     static func byManualTags(key: Set<Int>, unexplained: Int) -> Decision {
         guard !key.isEmpty else { return Decision(key: [], bucket: .unknown, withUnnamed: false) }
-        if key.count == 1, unexplained >= 1 {
-            return Decision(key: key, bucket: .others, withUnnamed: false)
-        }
         return Decision(key: key, bucket: .combo, withUnnamed: false)
     }
 }

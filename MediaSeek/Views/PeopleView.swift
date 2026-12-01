@@ -124,9 +124,16 @@ struct PeopleView: View {
 
     var body: some View {
         PeoplePanel(m: app.people)
-            // 批197:记下人物归组页开没开着(归组做完的汇总:开着写页面里,关着才弹全局框)
-            .onAppear { app.people.panelVisible = true }
-            .onDisappear { app.people.panelVisible = false }
+            // 批197:记下人物归组页开没开着(归组做完的汇总:开着写页面里,关着才弹全局框);
+            // 批199:开 / 关各记一行——用户报「归组页自己退出」,以前日志里看不出页面是什么时候没的
+            .onAppear {
+                app.people.panelVisible = true
+                IndexingCoordinator.DiagLog.shared.event("人物归组页: 打开")
+            }
+            .onDisappear {
+                app.people.panelVisible = false
+                IndexingCoordinator.DiagLog.shared.event("人物归组页: 关闭")
+            }
     }
 }
 
@@ -263,7 +270,10 @@ struct PeoplePanel: View {
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("关闭") { dismiss() }
+                    Button("关闭") {
+                        IndexingCoordinator.DiagLog.shared.event("人物归组页: 用户点「关闭」")
+                        dismiss()
+                    }
                 }
             }
         }
@@ -370,6 +380,8 @@ struct PeoplePanel: View {
 
     /// 少于 10 张的组默认折叠隐藏(用户指定),主列表只看大组
     private let foldThreshold = 10
+    /// 路由规则版本(批199):改了「照片进哪个组」的判据就升一位——升级后第一次打开归组页自动增量归组一次
+    private static let routingVersion = "2"
     private static let timeFmt: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "MM-dd HH:mm"
@@ -1173,6 +1185,7 @@ struct PeoplePanel: View {
             if UserDefaults.standard.object(forKey: "peopleScanRunning") != nil {
                 app.notify("上次归组未完成(App 退后台被系统结束):点「开始归组」继续,已补认的照片会直接秒过")
             }
+            IndexingCoordinator.DiagLog.shared.event("人物归组页: 没有可用的归组结果,页面只有设置区")
             return
         }
         var fetched: [String: PHAsset] = [:]
@@ -1215,14 +1228,21 @@ struct PeoplePanel: View {
         // ③快照是旧的(没有编号):旧缓存行不沿用,升级后第一次得跑一遍(全量 2~3 分钟)。批193 漏了③——
         //   用户 3 (55) 装上后「没有重新跑」(54 上已经并过、数据也没变,①②都不成立),这一遍会落到他第一次移出 / 命名的时候,
         //   在「正在增量归组」的盖层下跑 2~3 分钟,像又从头开始
+        IndexingCoordinator.DiagLog.shared.event(
+            "人物归组页: 显示上次归组的 \(m.groups.count) 组(\(m.lastScanAt.map { Self.timeFmt.string(from: $0) } ?? "?") 归组的)\(snapStale ? ",快照已过期" : "")")
+        // 批199:路由规则变过(亲手指定的照片不再拆「与其他人」)——升级后第一次打开归组页自动增量归组一次(几秒),照片归位;
+        // 不升盐:聚类与补认没变,只是每张照片进哪个组的判据变了一条
+        let routingChanged = UserDefaults.standard.string(forKey: "peopleRoutingVersion") != Self.routingVersion
+        if routingChanged { UserDefaults.standard.set(Self.routingVersion, forKey: "peopleRoutingVersion") }
         let unmerged = naming.keepers.filter { $0.value.count > 1 }.sorted { $0.key < $1.key }
         let legacySnapshot = snap.runId == nil
-        if PeopleIncremental.refreshOnOpen(stale: snapStale, legacySnapshot: legacySnapshot, unmerged: unmerged.count),
-           !m.autoRefreshedThisLaunch {
+        if (PeopleIncremental.refreshOnOpen(stale: snapStale, legacySnapshot: legacySnapshot, unmerged: unmerged.count)
+            || routingChanged), !m.autoRefreshedThisLaunch {
             m.autoRefreshedThisLaunch = true
             let shown = unmerged.map { "「\($0.key)」簇 \($0.value.sorted().map(String.init).joined(separator: "/"))" }
                 .joined(separator: " ")
-            let why = snapStale ? "快照的人脸数据 / 排除数已变(\(snapVer.suffix(24)))"
+            let why = routingChanged ? "归组规则更新(亲手指定的照片不再拆「与其他人」)"
+                : snapStale ? "快照的人脸数据 / 排除数已变(\(snapVer.suffix(24)))"
                 : legacySnapshot ? "旧快照没有编号,旧缓存行不沿用,升级后第一次全量"
                 : "快照里还有同名的簇没并到一起(\(shown))"
             IndexingCoordinator.DiagLog.shared.event("人物归组: \(why)→ 马上归组")
@@ -1507,6 +1527,7 @@ struct PeoplePanel: View {
                 }
                 var recovered: [String: (recovered: Set<Int>, unexplained: Int, reason: Int, note: Int, detail: String)] = [:]
                 var reused: [String: (matched: Set<Int>, unexplained: Int, reason: Int, note: Int, detail: String)] = [:]
+                var recomputedCount = 0   // 批199:真正重算的张数(recovered 里也有复用的,不能拿它当重算数)
                 var fetchFails = 0
                 if let faceModel {
                     // 取上一轮的补认缓存(按「人脸数据 + 模型 + 算法」版本)。
@@ -1541,6 +1562,7 @@ struct PeoplePanel: View {
                         cached: cached, store: store, ver: cacheVer, run: runId) { done, total in
                         Task { @MainActor in model.progress = (done, total) }
                     }
+                    recomputedCount = max(recovered.count - cached.count, 0)
                 }
 
                 var comboMap: [Set<Int>: (refs: [String], scores: [Float])] = [:]
@@ -1814,7 +1836,7 @@ struct PeoplePanel: View {
                     model.details = detailsMap
                     // 批197:做完一行(以前只有「→ 马上归组」没有「做完」,页面退出时说不清是做完了还是被掐了)
                     IndexingCoordinator.DiagLog.shared.event(
-                        "人物归组: 做完——\(outGroups.count) 组 / \(persons.count) 人(有名字 \(names.count) 人);补认复用 \(reused.count) 张、重算 \(recovered.count) 张;耗时 \(Int(Date().timeIntervalSince(t0))) 秒")
+                        "人物归组: 做完——\(outGroups.count) 组 / \(persons.count) 人(有名字 \(names.count) 人);补认复用 \(reused.count) 张、重算 \(recomputedCount) 张;耗时 \(Int(Date().timeIntervalSince(t0))) 秒")
                     if outGroups.isEmpty {
                         app.notify("没有找到可归组的人脸")
                     } else {

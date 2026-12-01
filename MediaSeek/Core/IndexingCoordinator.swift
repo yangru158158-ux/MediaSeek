@@ -102,9 +102,18 @@ final class IndexingCoordinator: ObservableObject {
                     try? (out + "\n").data(using: .utf8)?.write(to: u)
                 }
                 if let sz = try? FileManager.default.attributesOfItem(atPath: u.path)[.size] as? Int, sz > 500_000 {
-                    try? FileManager.default.removeItem(at: u)
+                    // 批199:以前是整个删掉——开着取证表时每轮归组写一百来 KB,几轮就清一次,
+                    // 用户报「归组页自己退出」时日志刚好被清空(2026-12-01 那份只剩 12:52 起的 6 分钟)。改成只留最新的 250KB
+                    Self.trimLog(at: u)
                 }
             }
+        }
+        /// 只留日志最新的约 250KB(批199):从整行开始,被截断的半行丢掉;删掉的是最旧的
+        private static func trimLog(at u: URL) {
+            guard let data = try? Data(contentsOf: u), data.count > 250_000 else { return }
+            var bytes = Array(data.suffix(250_000))
+            if let nl = bytes.firstIndex(of: 0x0A) { bytes.removeSubrange(0...nl) }
+            try? Data(bytes).write(to: u)
         }
         /// 确保日志文件存在(设置页导出前调用,防分享不存在的文件——验收 medium)
         nonisolated func ensureFileExists() {

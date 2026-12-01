@@ -58,7 +58,7 @@ enum PeopleRoutingTest {
         let manualSolo = PeopleRouting.byManualTags(key: [0], unexplained: 0)
         expect(manualSolo == .init(key: [0], bucket: .combo, withUnnamed: false), "亲手打了一个名字:进他的组(不看人脸认出了谁)")
         let manualSoloOthers = PeopleRouting.byManualTags(key: [0], unexplained: 1)
-        expect(manualSoloOthers == .init(key: [0], bucket: .others, withUnnamed: false), "亲手打了一个名字 + 认不出的同行脸:进「他 与其他人」(不装作单人)")
+        expect(manualSoloOthers == .init(key: [0], bucket: .combo, withUnnamed: false), "亲手打了一个名字 + 认不出的同行脸:仍进他的组(批199:用户说了是谁就是谁,不拆「与其他人」)")
         let manualPair = PeopleRouting.byManualTags(key: [0, 1], unexplained: 0)
         expect(manualPair == .init(key: [0, 1], bucket: .combo, withUnnamed: false), "亲手打了「程玉婷×杨如」:进「程玉婷 × 杨如」")
         let manualPairOthers = PeopleRouting.byManualTags(key: [2, 0], unexplained: 2)
