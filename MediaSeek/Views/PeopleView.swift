@@ -145,6 +145,22 @@ struct PeoplePanel: View {
     @State private var showingExcluded = false
     /// 批197:正在看的那一组(组详情页)。归组之后由 refreshOpenGroup 按剩下的照片找回、重写
     @State private var openGroup: OpenGroup?
+    /// 批198:正在把某个小组认定成某个人(期间名字按钮不可点)
+    @State private var assigningSmall = false
+    /// 批198:上一步并进去的是哪一组、哪个名字——点错了能马上撤回
+    @State private var lastMerge: LastMerge?
+    private struct LastMerge {
+        var name: String
+        var refs: [String]       // 打了名字标签的照片(personRefs)
+        var coreRefs: [String]   // 这个簇自己的照片(nameScope),记锚用的
+        var shown: String        // 并进去之前的组名,如「未命名#14」
+    }
+    /// 有名字的人物(同一个名字只列一次)
+    private struct NamedPerson: Identifiable {
+        var name: String
+        var photos: Int
+        var id: String { name }
+    }
     /// 批193:归组取证表的开关(默认关)。以前每次归组——包括移出 / 命名后几秒的增量——都重算诊断、写 4~5 张表,
     /// 归组完还在后台对 200 张零脸照片取图检测;现在排查问题时才打开
     @AppStorage("peopleDiagnostics") private var diagnosticsOn = false
@@ -188,6 +204,8 @@ struct PeoplePanel: View {
                 // 设置区下面时,完成后停在设置区视角的用户会以为"没有结果"
                 if !m.groups.isEmpty {
                     resultsSection
+                    // 批198:有没名字的人物、也有起了名字的人物时才有东西可划
+                    if !assignable.isEmpty, !namedPersons.isEmpty { assignSection }
                 } else if !m.scanning, faceTotal == 0 {
                     Section {
                         Text(emptyHint).font(.footnote).foregroundStyle(.secondary)
@@ -413,6 +431,174 @@ struct PeoplePanel: View {
     }
 
     // MARK: - 扫描
+
+    // MARK: - 把小组划到大组(批198)
+
+    /// 可以认定的小组:组里有没名字的人物,按照片数从多到少。
+    /// 「不确定人物」「未命名人物的合影」里没有人物簇,认定不了——那种进组里用「给所选 N 张命名」按照片挑
+    private var assignable: [ComboGroup] {
+        m.groups
+            .filter { g in g.members.contains { (m.personNames[$0] ?? "").isEmpty } }
+            .sorted { $0.refs.count > $1.refs.count }
+    }
+
+    /// 有名字的人物,同一个名字只列一次,按照片数从多到少——最可能划到的排在前面
+    private var namedPersons: [NamedPerson] {
+        var photos: [String: Int] = [:]
+        for (ci, n) in m.personNames where !n.isEmpty {
+            photos[n, default: 0] += m.personRefs[ci]?.count ?? 0
+        }
+        return photos.map { NamedPerson(name: $0.key, photos: $0.value) }
+            .sorted { $0.photos != $1.photos ? $0.photos > $1.photos : $0.name < $1.name }
+    }
+
+    /// 组里相似度最高那张(最标准的脸)的缩略图资产
+    private func thumbAsset(_ g: ComboGroup) -> PHAsset? {
+        let bestIdx = g.scores.indices.max(by: { g.scores[$0] < g.scores[$1] }) ?? 0
+        let thumbRef = g.refs.indices.contains(bestIdx) ? g.refs[bestIdx] : g.refs.first
+        return thumbRef.flatMap { m.assets[$0] }
+    }
+
+    private var assignSection: some View {
+        Section {
+            ForEach(assignable) { g in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        Group {
+                            if let a = thumbAsset(g) {
+                                AssetThumbView(asset: a, pixel: 160)
+                            } else {
+                                Rectangle().fill(Color(.systemGray5))
+                            }
+                        }
+                        .frame(width: 44, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(groupTitle(g)).font(.subheadline)
+                            Text("\(g.refs.count) 张照片").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    ForEach(g.members.filter { (m.personNames[$0] ?? "").isEmpty }, id: \.self) { mi in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(g.members.count > 1 ? "\(personDisplay(mi)) 是:" : "这一组是:")
+                                .font(.caption2).foregroundStyle(.secondary)
+                            nameChips(for: mi)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        } header: {
+            HStack {
+                Text("把小组划到大组:点一个名字,这一组就并进那个人的组")
+                Spacer()
+                if m.scanning || assigningSmall {
+                    ProgressView()
+                } else if lastMerge != nil {
+                    Button("撤销上一步") { undoLastMerge() }
+                }
+            }
+        } footer: {
+            Text("并进去之后不看像不像,以你点的为准;点错了马上点「撤销上一步」。合影组里有两个人没名字的,分开认。")
+        }
+    }
+
+    /// 名字按钮:按最长的名字定格子宽度,名字不被截成「…」
+    private var chipMinWidth: CGFloat {
+        let longest = namedPersons.map { $0.name.count }.max() ?? 0
+        return max(76, CGFloat(longest) * 16 + 24)
+    }
+
+    private func nameChips(for mi: Int) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: chipMinWidth), spacing: 8, alignment: .leading)],
+                  alignment: .leading, spacing: 8) {
+            ForEach(namedPersons) { p in
+                Button {
+                    assignSmallMember(mi, as: p.name)
+                } label: {
+                    Text(p.name)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                        .background(Color(.tertiarySystemFill), in: Capsule())
+                }
+                // 列表行里有好几个按钮:默认样式会让点行触发全部,borderless 才各点各的
+                .buttonStyle(.borderless)
+                .disabled(m.scanning || assigningSmall)
+            }
+        }
+    }
+
+    /// 把小组认定成某个人(用户 2026-12-01:「小组可以手工认定人物,划到大组里去啦」「点一下名字就进去可以做」):
+    /// 等同于在组里点「命名」写这个名字(这个簇现在没有名字,所以没有改名那段)——给它的全部照片打上名字标签(来源 name)、
+    /// 撤别的有名人物在这些照片上的残留标签(不是亲手指定的、也不在那些人物自己的组里;与 ClusterDetailView.commitName 同一套)、
+    /// 记锚;马上增量归组,与同名的大组整簇并进(不看像不像)。不弹确认:点错了「撤销上一步」
+    private func assignSmallMember(_ mi: Int, as name: String) {
+        guard !m.scanning, !assigningSmall else { return }
+        let refs = m.personRefs[mi] ?? []
+        guard !refs.isEmpty, (m.personNames[mi] ?? "").isEmpty else { return }
+        assigningSmall = true
+        let coreRefs = m.nameScope[mi] ?? refs
+        let refSet = Set(refs)
+        let shown = personDisplay(mi)
+        var othersRouted: [(name: String, refs: Set<String>)] = []
+        for (k, y) in m.personNames where k != mi && !y.isEmpty && y != name {
+            if let i = othersRouted.firstIndex(where: { $0.name == y }) {
+                othersRouted[i].refs.formUnion(m.personRefs[k] ?? [])
+            } else {
+                othersRouted.append((name: y, refs: Set(m.personRefs[k] ?? [])))
+            }
+        }
+        Task {
+            do {
+                try await app.addUserTag(name, toRefs: refs, origin: VectorStore.TagOrigin.name)
+                var othersRemoved = 0
+                for other in othersRouted {
+                    let all = Set(try app.store.refKeysWithUserTag(other.name))
+                    let manual = Set(try app.store.refKeysWithUserTag(other.name, origins: [VectorStore.TagOrigin.photo]))
+                    let stale = all.subtracting(manual).subtracting(other.refs).intersection(refSet).sorted()
+                    guard !stale.isEmpty else { continue }
+                    try app.store.deleteUserTag(other.name, refs: stale)
+                    othersRemoved += stale.count
+                }
+                PeopleNaming.recordAnchor(name: name, refs: coreRefs)
+                IndexingCoordinator.DiagLog.shared.event(
+                    "人物归组: 把小组「\(shown)」(\(refs.count) 张照片)认定成「\(name)」→ 马上增量归组,与同名的组并进"
+                    + (othersRemoved > 0 ? ",撤掉 \(othersRemoved) 个别的名字的残留标签" : ""))
+                await MainActor.run {
+                    assigningSmall = false
+                    m.personNames[mi] = name
+                    lastMerge = LastMerge(name: name, refs: refs, coreRefs: coreRefs, shown: shown)
+                    m.note("已把「\(shown)」(\(refs.count) 张)并进「\(name)」,正在归组…")
+                    start()
+                }
+            } catch {
+                await MainActor.run { assigningSmall = false; app.fail(error) }
+            }
+        }
+    }
+
+    /// 撤销上一步(批198):去掉这些照片上的这个名字、去掉记下的锚,马上增量归组——这个簇回到「未命名」
+    private func undoLastMerge() {
+        guard !m.scanning, !assigningSmall, let last = lastMerge else { return }
+        lastMerge = nil
+        Task {
+            do {
+                try app.store.deleteUserTag(last.name, refs: last.refs)
+                PeopleNaming.removeAnchor(name: last.name, of: last.coreRefs)
+                IndexingCoordinator.DiagLog.shared.event(
+                    "人物归组: 撤销上一步——把「\(last.shown)」从「\(last.name)」里拆回来 → 马上增量归组")
+                await MainActor.run {
+                    m.note("已把「\(last.shown)」从「\(last.name)」里拆回来,正在归组…")
+                    start()
+                }
+            } catch {
+                await MainActor.run { app.fail(error) }
+            }
+        }
+    }
 
     /// 清除全部人名标签(取消命名):聚类只看 face 向量,组结构不变,
     /// 本地组名清空即回到「未命名」;重新归组也不受影响
