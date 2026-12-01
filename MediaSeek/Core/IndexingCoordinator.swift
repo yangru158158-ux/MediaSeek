@@ -210,8 +210,18 @@ final class IndexingCoordinator: ObservableObject {
     nonisolated static let vidCfgLock = NSLock()
 
     /// 中文语义标签(Vision+Gemma):增强中文物体查询,但每张照片多两次推理,慢 2-3 倍
-    /// 已索引照片数(空态提示用)
-    var indexedPhotoCount: Int { store.countPhotos() }
+    /// 已索引照片数(空态提示用)。批205(用户 2026-12-01:「打开 app 搜索页加载完模型,切换到资料库会卡」):以前是计算属性,
+    /// 界面每刷一次就同步查一次库(搜索页空态读 4 次、资料库页 1 次),索引写库时主线程排在写事务后面跟着卡;
+    /// 改成缓存:启动时查一次,每轮索引做完 / 取消后在后台刷新
+    @Published private(set) var indexedPhotoCount = 0
+
+    func refreshIndexedPhotoCount() {
+        let store = self.store
+        Task.detached(priority: .utility) {
+            let n = store.countPhotos()
+            await MainActor.run { self.indexedPhotoCount = n }
+        }
+    }
 
     /// 视频索引覆盖度一行摘要(搜索页视频范围空态展示)
     var videoCoverageSummary: String? {
@@ -239,6 +249,7 @@ final class IndexingCoordinator: ObservableObject {
         self.models = models
         self.photo = photo
         self.imports = imports
+        indexedPhotoCount = store.countPhotos()   // 批205:启动时查一次,界面上不再查库
         // 第七十五批:退后台=协作暂停,回前台自动续跑。8 路 CPU 洪流会把
         // didEnterBackground 的系统框架观察者饿死(主线程 NSOperation
         // waitUntilFinished >10s → 0x8BADF00D 场景看门狗杀)。
@@ -396,6 +407,7 @@ final class IndexingCoordinator: ObservableObject {
         task?.cancel()
         task = nil
         UIApplication.shared.isIdleTimerDisabled = false
+        refreshIndexedPhotoCount()   // 批205:取消后已索引的照片数也要对
     }
 
     private func startRun(full: Bool) {
@@ -478,6 +490,7 @@ final class IndexingCoordinator: ObservableObject {
 
             lastSyncAt = Date()
             DiagLog.shared.event("完成: 处理\(processedLocal) 错\(errorCount)")
+            refreshIndexedPhotoCount()   // 批205:索引做完再刷新已索引照片数
             phase = .done
         } catch is CancellationError {
             phase = .idle

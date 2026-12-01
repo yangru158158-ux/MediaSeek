@@ -2959,9 +2959,12 @@ struct ClusterDetailView: View {
 /// 「已排除的照片」(批190 / 191;用户 2026-11-30:「16 张做一个入口支持恢复或者删除」→
 /// 「从相册删除,或者别再出现在名单,除非选择恢复,两种方式兼而有之」)。
 /// 以前只有一行「恢复 N 张已排除照片(重新参与归组)」——一键全部放回的按钮,看不到是哪些照片。
-/// 这里按排除的先后列出每张照片:点缩略图看大图;每张可以「恢复」(重新参与归组)、「隐藏」(照样不参与归组,
+/// 这里按照排除的先后列出每张照片:点缩略图看大图;每张可以「恢复」(重新参与归组)、「隐藏」(照样不参与归组,
 /// 只是不再出现在名单里;点「显示已隐藏的」才找得回来)、「删除」(从系统相册删除,进「最近删除」保留 30 天);
 /// 左上「全部恢复」只恢复当时列出来的那些。恢复过的照片在关掉这一页时做一次增量归组(几秒钟)
+/// 批206(用户 2026-12-01 21:36 截图:「可以复选处理」「选删除按钮有问题不起作用」):加「复选」——勾几张,底部一栏
+/// 恢复 / 隐藏 / 删除所选;删除的确认框改成纯 Bool 弹出(146 真机验证过的方式,以前拿可选值拼绑定),失败在本页内提示
+///(根视图的「出错了」弹框隔着两层弹层未必看得见),每一步记 diag
 struct ExcludedPhotosView: View {
     /// 关掉这一页时若恢复过照片 → 父级马上增量归组
     var onRestored: (() -> Void)?
@@ -2974,7 +2977,14 @@ struct ExcludedPhotosView: View {
     @State private var showHidden = false
     @State private var restoredAny = false
     @State private var busy = false
-    @State private var pendingDelete: Item?     // 批193:记整条(确认框里写明是哪一张)
+    /// 批206:删除的确认框——纯 Bool 弹出(146 真机验证过的方式),要删的那几张另外记
+    @State private var confirmDelete = false
+    @State private var deleteTargets: [Item] = []
+    @State private var showDeleteError = false
+    @State private var deleteError = ""
+    /// 批206:复选模式
+    @State private var selecting = false
+    @State private var selected: Set<String> = []
     @State private var selectedHit: DisplayHit?
 
     private struct Item: Identifiable {
@@ -3016,7 +3026,9 @@ struct ExcludedPhotosView: View {
                                     ForEach(hiddenItems) { cell($0) }
                                 }
                             }
-                            Text("恢复 = 重新参与归组(关掉这一页时做一次增量归组);隐藏 = 照片照样不参与归组,只是不再出现在名单里;"
+                            Text(selecting
+                                 ? "点照片勾选;底部一栏对勾选的一起做。恢复 = 重新参与归组;隐藏 = 照片照样不参与归组,只是不再出现在名单里;删除 = 从相册删除(「最近删除」里保留 30 天)"
+                                 : "恢复 = 重新参与归组(关掉这一页时做一次增量归组);隐藏 = 照片照样不参与归组,只是不再出现在名单里;"
                                  + "删除 = 从相册删除(「最近删除」里保留 30 天)")
                                 .font(.caption2).foregroundStyle(.secondary)
                         }
@@ -3026,27 +3038,46 @@ struct ExcludedPhotosView: View {
             }
             .navigationTitle("已排除的照片")
             .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if selecting { selectionBar }
+            }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
-                    if !listed.isEmpty {
+                    if selecting {
+                        Button("全选") { selected = Set(listed.map(\.ref)) }
+                    } else if !listed.isEmpty {
                         Button("全部恢复") { restoreAll() }
                             .disabled(busy)
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !listed.isEmpty {
+                        Button(selecting ? "取消" : "复选") {
+                            selecting.toggle()
+                            selected = []
+                        }
+                    }
                     Button("完成") { dismiss() }
                 }
             }
-            .confirmationDialog("从相册删除这张照片\(pendingDelete?.asset.creationDate.map { "(\(Self.dateFmt.string(from: $0)))" } ?? "")?",
-                                isPresented: Binding(
-                get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            .confirmationDialog(deleteTargets.count > 1
+                                ? "从相册删除这 \(deleteTargets.count) 张照片?"
+                                : "从相册删除这张照片\(deleteTargets.first?.asset.creationDate.map { "(\(Self.dateFmt.string(from: $0)))" } ?? "")?",
+                                isPresented: $confirmDelete,
                                 titleVisibility: .visible) {
                 Button("删除(进「最近删除」,保留 30 天)", role: .destructive) {
-                    if let item = pendingDelete { deletePhoto(item) }
+                    deletePhotos(deleteTargets)
                 }
-                Button("取消", role: .cancel) { pendingDelete = nil }
+                Button("取消", role: .cancel) {}
             } message: {
-                Text("只想让它重新参与归组请用「恢复」;不想再看到它请用「隐藏」。删除后这张照片从相册里消失,索引里的内容一并清掉")
+                Text(deleteTargets.count > 1
+                     ? "删除后这些照片从相册里消失,索引里的内容一并清掉;只想让它们重新参与归组请用「恢复」。系统还会再问一次"
+                     : "只想让它重新参与归组请用「恢复」;不想再看到它请用「隐藏」。删除后这张照片从相册里消失,索引里的内容一并清掉。系统还会再问一次")
+            }
+            .alert("删除失败", isPresented: $showDeleteError) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(deleteError)
             }
             .sheet(item: $selectedHit) { hit in DetailSheet(hit: hit) }
             .onAppear(perform: reload)
@@ -3061,14 +3092,21 @@ struct ExcludedPhotosView: View {
     }
 
     private func cell(_ item: Item) -> some View {
-        VStack(spacing: 6) {
+        let on = selected.contains(item.ref)
+        return VStack(spacing: 6) {
             ZStack(alignment: .topLeading) {
                 AssetThumbView(asset: item.asset, pixel: 240)
                     .frame(height: 120)
                     .clipped()
                     .cornerRadius(8)
-                    .onTapGesture { selectedHit = hit(item) }
-                if item.hidden {
+                    .onTapGesture { if !selecting { selectedHit = hit(item) } }
+                if selecting {
+                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(on ? .blue : .white)
+                        .shadow(radius: 2)
+                        .padding(6)
+                } else if item.hidden {
                     Text("已隐藏")
                         .font(.caption2)
                         .padding(.horizontal, 6).padding(.vertical, 2)
@@ -3079,19 +3117,63 @@ struct ExcludedPhotosView: View {
             Text(item.asset.creationDate.map { Self.dateFmt.string(from: $0) } ?? "日期未知")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-            HStack(spacing: 12) {
-                Button("恢复") { restore(item.ref) }
-                Button(item.hidden ? "取消隐藏" : "隐藏") { hide(item.ref, hidden: !item.hidden) }
-                Button(role: .destructive) { pendingDelete = item } label: { Text("删除") }
+            if !selecting {
+                HStack(spacing: 12) {
+                    Button("恢复") { restore(item.ref) }
+                    Button(item.hidden ? "取消隐藏" : "隐藏") { hide(item.ref, hidden: !item.hidden) }
+                    Button(role: .destructive) {
+                        deleteTargets = [item]
+                        confirmDelete = true
+                    } label: { Text("删除") }
+                }
+                .font(.footnote)
+                .disabled(busy)
             }
-            .font(.footnote)
-            .disabled(busy)
         }
+        .contentShape(Rectangle())
+        .onTapGesture { if selecting { toggle(item.ref) } }
+    }
+
+    /// 复选模式底部一栏(批206):对勾选的一起做
+    private var selectionBar: some View {
+        let picked = targets(in: selected)
+        let allHidden = !picked.isEmpty && picked.allSatisfy { $0.hidden }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 14) {
+                Button { restoreRefs(picked.map(\.ref)) } label: {
+                    Label("恢复所选 \(selected.count) 张", systemImage: "arrow.uturn.left")
+                }
+                .disabled(selected.isEmpty || busy)
+                Button { hideRefs(picked.map(\.ref), hidden: !allHidden) } label: {
+                    Text(allHidden ? "取消隐藏所选 \(selected.count) 张" : "隐藏所选 \(selected.count) 张")
+                }
+                .disabled(selected.isEmpty || busy)
+                Spacer()
+            }
+            Button(role: .destructive) {
+                deleteTargets = picked
+                confirmDelete = true
+            } label: {
+                Label("删除所选 \(selected.count) 张(从相册)", systemImage: "trash")
+            }
+            .disabled(selected.isEmpty || busy)
+        }
+        .font(.subheadline)
+        .padding(12)
+        .background(.bar)
     }
 
     private func hit(_ item: Item) -> DisplayHit {
         DisplayHit(id: "excluded-\(item.ref)", refKey: item.ref, target: .asset(item.asset), kind: .photo,
                    title: "已排除的照片", score: 1, date: item.asset.creationDate, color: nil)
+    }
+
+    private func toggle(_ ref: String) {
+        if selected.contains(ref) { selected.remove(ref) } else { selected.insert(ref) }
+    }
+
+    private func targets(in refs: Set<String>) -> [Item] {
+        listed.filter { refs.contains($0.ref) }
     }
 
     private func reload() {
@@ -3117,14 +3199,19 @@ struct ExcludedPhotosView: View {
         hiddenItems.removeAll { $0.ref == ref }
     }
 
-    private func restore(_ ref: String) {
+    private func restore(_ ref: String) { restoreRefs([ref]) }
+
+    /// 恢复几张(批206:单张与复选共用)
+    private func restoreRefs(_ refs: [String]) {
+        guard !refs.isEmpty else { return }
         do {
-            try app.store.unblockFacePhoto(ref)
-            removeRow(ref)
+            try app.store.unblockFacePhotos(refs)
+            for r in refs { removeRow(r); selected.remove(r) }
             restoredAny = true
+            if selected.isEmpty { selecting = false }
             onChanged?()
             IndexingCoordinator.DiagLog.shared.event(
-                "人物归组: 恢复 1 张已排除的照片(\(String(ref.prefix(8))))→ 关掉「已排除的照片」时增量归组")
+                "人物归组: 恢复 \(refs.count) 张已排除的照片(\(refs.sorted().prefix(8).map { String($0.prefix(8)) }.joined(separator: " ")))→ 关掉「已排除的照片」时增量归组")
         } catch {
             app.fail(error)
         }
@@ -3147,54 +3234,75 @@ struct ExcludedPhotosView: View {
         }
     }
 
-    private func hide(_ ref: String, hidden: Bool) {
+    private func hide(_ ref: String, hidden: Bool) { hideRefs([ref], hidden: hidden) }
+
+    /// 隐藏 / 取消隐藏几张(批206:单张与复选共用):只动名单,不用重新归组
+    private func hideRefs(_ refs: [String], hidden: Bool) {
+        guard !refs.isEmpty else { return }
         do {
-            try app.store.hideFacePhoto(ref, hidden: hidden)
-            if hidden, let i = items.firstIndex(where: { $0.ref == ref }) {
-                var it = items[i]
-                it.hidden = true
-                items.remove(at: i)
-                hiddenItems.append(it)
-            } else if !hidden, let i = hiddenItems.firstIndex(where: { $0.ref == ref }) {
-                var it = hiddenItems[i]
-                it.hidden = false
-                hiddenItems.remove(at: i)
-                items.append(it)
+            for ref in refs {
+                try app.store.hideFacePhoto(ref, hidden: hidden)
+                if hidden, let i = items.firstIndex(where: { $0.ref == ref }) {
+                    var it = items[i]
+                    it.hidden = true
+                    items.remove(at: i)
+                    hiddenItems.append(it)
+                } else if !hidden, let i = hiddenItems.firstIndex(where: { $0.ref == ref }) {
+                    var it = hiddenItems[i]
+                    it.hidden = false
+                    hiddenItems.remove(at: i)
+                    items.append(it)
+                }
             }
+            selected = []
+            selecting = false
             onChanged?()
             IndexingCoordinator.DiagLog.shared.event(
-                "人物归组: \(hidden ? "隐藏" : "取消隐藏") 1 张已排除的照片(\(String(ref.prefix(8))))(不参与归组不变,不用重新归组)")
+                "人物归组: \(hidden ? "隐藏" : "取消隐藏") \(refs.count) 张已排除的照片(\(refs.sorted().prefix(8).map { String($0.prefix(8)) }.joined(separator: " ")))(不参与归组不变,不用重新归组)")
         } catch {
             app.fail(error)
         }
     }
 
-    private func deletePhoto(_ item: Item) {
-        pendingDelete = nil
+    /// 从相册删除几张(批206:单张与复选共用)。系统会再弹一次「允许删除」;删完索引里的内容一并清掉
+    private func deletePhotos(_ targets: [Item]) {
+        deleteTargets = []
+        guard !targets.isEmpty, !busy else { return }
         busy = true
-        let ref = item.ref
+        let refs = targets.map(\.ref)
+        let shown = refs.sorted().prefix(8).map { String($0.prefix(8)) }.joined(separator: " ")
+        IndexingCoordinator.DiagLog.shared.event("人物归组: 已排除照片 删除 \(refs.count) 张(\(shown))→ 请求系统删除")
         Task {
             do {
-                let fetch = PHAsset.fetchAssets(withLocalIdentifiers: [ref], options: nil)
-                if fetch.count > 0 {
+                let fetch = PHAsset.fetchAssets(withLocalIdentifiers: refs, options: nil)
+                let inLibrary = fetch.count
+                if inLibrary > 0 {
                     try await PHPhotoLibrary.shared().performChanges {
                         PHAssetChangeRequest.deleteAssets(fetch as NSFastEnumeration)
                     }
                 }
-                try? app.store.removeEverythingForRef(ref)
-                try? app.store.unblockFacePhoto(ref)
-                let deletedFromLibrary = fetch.count > 0
+                for r in refs {
+                    try? app.store.removeEverythingForRef(r)
+                    try? app.store.unblockFacePhoto(r)
+                }
                 await MainActor.run {
-                    removeRow(ref)
+                    for r in refs { removeRow(r); selected.remove(r) }
                     busy = false
+                    if selected.isEmpty { selecting = false }
                     onChanged?()
-                    // 批193:相册里已经没有这张(在别处删过)时如实说,不再报「已删除」
-                    app.notify(deletedFromLibrary
-                               ? "已删除 1 张照片(「最近删除」里保留 30 天)"
-                               : "相册里已经没有这张照片,已从名单去掉")
+                    IndexingCoordinator.DiagLog.shared.event(
+                        "人物归组: 已排除照片 删除完成——相册里删掉 \(inLibrary) 张,名单去掉 \(refs.count) 张")
+                    app.notify(inLibrary > 0
+                               ? "已删除 \(inLibrary) 张照片(「最近删除」里保留 30 天)"
+                               : "相册里已经没有这些照片,已从名单去掉")
                 }
             } catch {
-                await MainActor.run { busy = false; app.fail(error) }
+                await MainActor.run {
+                    busy = false
+                    deleteError = error.localizedDescription
+                    showDeleteError = true
+                    IndexingCoordinator.DiagLog.shared.event("人物归组: 已排除照片 删除失败: \(error)")
+                }
             }
         }
     }
