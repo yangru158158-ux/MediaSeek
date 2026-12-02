@@ -321,7 +321,40 @@ enum PeopleNaming {
         return parts.count >= 2 ? parts : []
     }
 
-    /// 用户写的一个名字该归到哪些人物(批195 / 196,只用于「亲手指定」——命名成合影、给勾选的照片命名):
+    /// 给勾选的照片命名时要指定哪些人物(批213;用户 2026-12-02 10:34 截图:「我就选程家,结果还是给我搞成程弟」)
+    struct SelectionTargets: Equatable {
+        /// 最终要指定的人物(他坚持的新名字 / 跟谁都不像的新名字也在里面,调用方给这几张照片建成新人物)
+        var targets: [String]
+        /// 要先问一句的:他写的整串、建议改成的整串
+        struct Ask: Equatable {
+            var typed: String
+            var suggestion: String
+        }
+        var ask: Ask?
+    }
+
+    /// 批196 / 200 / 213:`raw` 是他写的整串(人名 或「A×B」),`known` 是已经起过名字的人物。
+    /// 已经起过的原样要;没起过的:跟某个人物只差一两个字的,先问一句——除非他已经在确认框里答过话(`insisted`),
+    /// 答「不是,就叫程家」就是要这个新名字,不许再按像的名字改(以前这里悄悄换成「程弟」,用户:「我就选程家,
+    /// 结果还是给我搞成程弟」);跟谁都不像的、或他坚持的 → 按新名字要
+    static func selectionTargets(_ raw: String, known: Set<String>, insisted: Bool) -> SelectionTargets {
+        let parts = comboParts(raw)
+        let list = parts.count >= 2 ? parts : [raw.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }
+        var targets: [String] = []
+        for t in list {
+            if known.contains(t) { targets.append(t); continue }
+            if !insisted, let close = closeMatch(t, among: known.sorted()) {
+                let fixed = list.map { $0 == t ? close : $0 }.joined(separator: " × ")
+                return SelectionTargets(targets: [], ask: SelectionTargets.Ask(typed: raw, suggestion: fixed))
+            }
+            targets.append(t)
+        }
+        var uniq: [String] = []
+        for t in targets where !uniq.contains(t) { uniq.append(t) }
+        return SelectionTargets(targets: uniq, ask: nil)
+    }
+
+    /// 用户写的一个名字该归到哪些人物(批195;给人物簇命名时拆合影名用。批213 起给勾选的照片命名走 selectionTargets):
     /// 合影名「A×B」拆成几个,普通人名就是它自己。`unknown` = 其中还不是人物名字的那些(调用方据此提示,不建假人)。
     /// 给人物簇起新名字不走这里(那条路允许新名字)
     static func assignmentTargets(_ raw: String, known: Set<String>) -> (targets: [String], unknown: [String]) {

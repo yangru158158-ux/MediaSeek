@@ -103,4 +103,19 @@ enum PeopleLocking {
         out.removeAll { $0.refs.isEmpty }
         return Outcome(buckets: out, promoted: promoted, kept: kept, skipped: skipped)
     }
+
+    /// 改名(批213):锁定里带着 `old` 的照片,名字换成 `new`(合影「程弟 × X」→「程家 × X」);别的不动。
+    /// 只返回换过的那些照片的新锁定;`old` / `new` 为空或相同 → 空。不改名字的话,下一轮归组旧名字没有簇顶着,
+    /// 按锁定又立出一个旧名字的组(批207 的机制反过来咬改名一口)
+    static func renamed(locks: [String: Key], from old: String, to new: String) -> [String: Key] {
+        guard !old.isEmpty, !new.isEmpty, old != new else { return [:] }
+        var out: [String: Key] = [:]
+        for (ref, key) in locks.sorted(by: { $0.key < $1.key }) where key.names.contains(old) {
+            var names = key.names
+            names.remove(old)
+            names.insert(new)
+            out[ref] = Key(names: names, withOthers: key.withOthers)
+        }
+        return out
+    }
 }

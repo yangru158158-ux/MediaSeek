@@ -2040,7 +2040,7 @@ struct PeoplePanel: View {
                 }()
                 if !missingNames.isEmpty {
                     IndexingCoordinator.DiagLog.shared.event(
-                        "认定后锁定: 这些名字这一轮没有簇顶着(模型重新聚散把名字弄丢了),按锁定的照片立组: \(missingNames.joined(separator: " / "))")
+                        "认定后锁定: 这些名字这一轮没有簇顶着(新起的名字还没有簇,或模型重新聚散把名字弄丢了),按锁定的照片立组: \(missingNames.joined(separator: " / "))")
                 }
                 if !locks.isEmpty {
                     var routedByRef: [String: PeopleLocking.Routed] = [:]
@@ -2586,9 +2586,9 @@ struct ClusterDetailView: View {
             Button("取消", role: .cancel) {}
         } message: {
             if namingAll {
-                Text("这一组没有认出人物(脸太小、太偏、模型认不出)。写一个已经起过名字的人物(如 程玉婷):这些照片就归到那个人的组;写合影名(如 程玉婷×杨如):归到合影组。以后重新归组也保持。只想给其中几张命名:点「排除」勾选后用「给所选 N 张命名」")
+                Text("这一组没有认出人物(脸太小、太偏、模型认不出)。写一个名字(如 程玉婷;还没起过的新名字也行):这些照片就归到那个人的组;写合影名(如 程玉婷×杨如):归到合影组。以后重新归组也保持。只想给其中几张命名:点「排除」勾选后用「给所选 N 张命名」")
             } else if namingSelection {
-                Text("写一个人名(如 程玉婷):这几张归到那个人的组;写合影名(如 程玉婷×杨如):归到合影组。以后重新归组也保持;一轮一轮来,直到照片都回到对的组。只能写已经起过名字的人物")
+                Text("写一个人名(如 程玉婷):这几张归到那个人的组;写合影名(如 程玉婷×杨如):归到合影组。以后重新归组也保持;一轮一轮来,直到照片都回到对的组。还没起过的新名字也行:这几张直接建成一个新人物")
             } else {
                 let n = namingMember.flatMap { personRefs[$0] }?.count ?? 0
                 let extra = max(n - refs.count, 0)
@@ -2619,10 +2619,10 @@ struct ClusterDetailView: View {
                             isPresented: Binding(get: { confirmTypo != nil }, set: { if !$0 { confirmTypo = nil } }),
                             titleVisibility: .visible) {
             Button("是,就是「\(confirmTypo?.suggestion ?? "")」") {
-                if let t = confirmTypo { proceedName(t.suggestion, selection: t.selection) }
+                if let t = confirmTypo { proceedName(t.suggestion, selection: t.selection, insisted: true) }
             }
             Button("不是,就叫「\(confirmTypo?.typed ?? "")」") {
-                if let t = confirmTypo { proceedName(t.typed, selection: t.selection) }
+                if let t = confirmTypo { proceedName(t.typed, selection: t.selection, insisted: true) }
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -2896,13 +2896,14 @@ struct ClusterDetailView: View {
             pendingTypo = (typed: name, suggestion: close, selection: namingSelection)
             return
         }
-        proceedName(name, selection: namingSelection)
+        proceedName(name, selection: namingSelection, insisted: false)
     }
 
-    /// 批200:打错字的确认框之后接着做(用改过的名字,或者坚持用他打的)
-    private func proceedName(_ name: String, selection: Bool) {
+    /// 批200:打错字的确认框之后接着做(用改过的名字,或者坚持用他打的)。
+    /// 批213:`insisted` = 他在确认框里答过话(「是」用改过的,「不是」坚持用他打的)——答过「不是」的名字,下面不许再按像的名字改
+    private func proceedName(_ name: String, selection: Bool, insisted: Bool) {
         if selection {
-            applyNameToSelection(name)
+            applyNameToSelection(name, insisted: insisted)
             return
         }
         applyPersonName(name)
@@ -2940,61 +2941,59 @@ struct ClusterDetailView: View {
 
     /// 给勾选的照片命名(批196;用户 2026-12-01 凌晨,在「程玉婷 × 刚出生的球球」里:「这一组实际上有程玉婷与杨如合影、
     /// 程玉婷与刚出生的球球合影、程玉婷一个人拍照,所以该是所见即所得命名、可以复选照片命名直到所有照片回到正确分组」):
-    /// 写人名 → 这几张归到那个人的组;写「A×B」→ 归到合影组。只能是已经起过名字的人物——没有人物簇的新名字这里建不了
-    private func applyNameToSelection(_ name: String) {
+    /// 写人名 → 这几张归到那个人的组;写「A×B」→ 归到合影组。
+    /// 批213(用户 2026-12-02 10:34 截图:「我就选程家,结果还是给我搞成程弟」):新名字也行——这几张照片直接建成一个新人物
+    ///(亲手打标签 + 记锚 + 锁定成他的组,不靠模型);跟某个人物只差一两个字的名字先问一句,他答「不是」之后不再按像的名字改。
+    /// 以前确认框里答了「不是,就叫程家」,这里又拿它跟人物比一遍、像「程弟」就按程弟算(批200 加确认框之前写的「像就按它算」没拆)
+    private func applyNameToSelection(_ name: String, insisted: Bool) {
         guard !applying else { return }
         // 批200:「不确定人物」「未命名人物的合影」没有人物可命名,工具栏的「命名」= 给这一组的全部照片命名(namingAll)
         let photoRefs = namingAll ? Array(refs) : Array(selected)
         guard !photoRefs.isEmpty else { return }
         let known = Set(personNames.values.filter { !$0.isEmpty })
-        let parsed = PeopleNaming.assignmentTargets(name, known: known)
-        // 批200:合影名里某个人名打错了一个字(「程玉婷×杨乳」)→ 跟人物名字很像就按那个算;完全对不上的才报错
-        var unresolved: [String] = []
-        let targets = parsed.targets.map { t -> String in
-            if known.contains(t) { return t }
-            if let close = PeopleNaming.closeMatch(t, among: known.sorted()) { return close }
-            unresolved.append(t)
-            return t
-        }
-        guard unresolved.isEmpty else {
-            app.notify("「\(unresolved.joined(separator: "、"))」还不是人物的名字。给照片命名只能写已经起过名字的人物(合影写成「A×B」);"
-                       + "新名字请先在「本组人物」里起")
+        let picked = PeopleNaming.selectionTargets(name, known: known, insisted: insisted)
+        if let ask = picked.ask {
+            // 命名弹窗正在收起,等它收完再弹确认(.onChange(of: naming) 里接手)
+            pendingTypo = (typed: ask.typed, suggestion: ask.suggestion, selection: true)
             return
         }
-        var uniq: [String] = []
-        for t in targets where !uniq.contains(t) { uniq.append(t) }
-        guard !uniq.isEmpty else { return }
-        assignManual(uniq, refs: photoRefs, what: namingAll ? "整组" : "勾选")
+        guard !picked.targets.isEmpty else { return }
+        assignManual(picked.targets, refs: photoRefs, what: namingAll ? "整组" : "勾选")
     }
 
     /// 把一批照片亲手指定成某些人物(批195 命名成合影;批196 给勾选的照片命名)。`targets` 是一个或多个人名,
-    /// 调用方已确认都是起过名字的人物。每张照片打上这些名字(来源 photo:归组时以它为准、不随人脸识别走、
-    /// 永远不会被当残留清掉);这些照片上别的名字(不是亲手指定的)去掉。马上增量归组 →
-    /// 一个名字进那个人的组,不止一个进合影组
+    /// 每张照片打上这些名字(来源 photo:归组时以它为准、不随人脸识别走、永远不会被当残留清掉);这些照片上别的名字去掉
+    ///(批213 起亲手指定的也去)。马上增量归组 → 一个名字进那个人的组,不止一个进合影组。
+    /// 批213:`targets` 里可以有还没起过的新名字——这几张照片就是那个新人物(归组时按锁定立成他的组)
     private func assignManual(_ targets: [String], refs: [String], what: String) {
         guard !applying, !refs.isEmpty else { return }
         applying = true
         let refSet = Set(refs)
         let title = targets.joined(separator: " × ")
-        let others = Set(personNames.values.filter { !$0.isEmpty }).subtracting(targets).sorted()
+        let known = Set(personNames.values.filter { !$0.isEmpty })
+        let others = known.subtracting(targets).sorted()
+        // 批213:还没起过的新名字(「程家」)——不记锚:这一组就是他选的这几张(用户原则:他的操作不被模型改);
+        // 记了锚的话,这几张脸所在的簇(可能还有他没选的照片)会整个顶上新名字。以后新照片他自己再选进来
+        let fresh = targets.filter { !known.contains($0) }
         Task {
             do {
                 for p in targets {
                     try await app.addUserTag(p, toRefs: refs, origin: VectorStore.TagOrigin.photo)
                 }
-                // 别的有名人物在这些照片上的标签:不是亲手指定的就去掉(用户说了,这几张是谁)
+                // 别的有名人物在这些照片上的标签去掉(用户说了,这几张是谁)。
+                // 批213:亲手指定的也去——以前留着,他第一次被打错名字并进去的「程弟」就一直挂在照片上,
+                // 这几张明明已经是「程家」,搜「程弟」还搜得到、归组时也按两个名字算
                 var removed = 0
                 for y in others {
-                    let all = Set(try app.store.refKeysWithUserTag(y))
-                    let manual = Set(try app.store.refKeysWithUserTag(y, origins: [VectorStore.TagOrigin.photo]))
-                    let stale = all.subtracting(manual).intersection(refSet).sorted()
+                    let stale = Set(try app.store.refKeysWithUserTag(y)).intersection(refSet).sorted()
                     guard !stale.isEmpty else { continue }
                     try app.store.deleteUserTag(y, refs: stale)
                     removed += stale.count
                 }
                 IndexingCoordinator.DiagLog.shared.event(
                     "人物归组: \(what)指定 \(refs.count) 张照片是「\(title)」(亲手打上 \(targets.map { "「\($0)」" }.joined()))"
-                    + (removed > 0 ? ",去掉 \(removed) 个别的名字标签" : ""))
+                    + (removed > 0 ? ",去掉 \(removed) 个别的名字标签" : "")
+                    + (fresh.isEmpty ? "" : ";其中 \(fresh.map { "「\($0)」" }.joined()) 是新人物,按所选照片立组"))
                 await MainActor.run {
                     applying = false
                     namingMember = nil
@@ -3015,20 +3014,24 @@ struct ClusterDetailView: View {
     private func commitName(name: String, member mi: Int) {
         guard !applying else { return }
         applying = true
-        let refs = personRefs[mi] ?? []
+        let oldName = personNames[mi] ?? ""
+        let cleanup = (!oldName.isEmpty && oldName != name) ? oldName : nil
+        // 批213(用户 2026-12-02 10:34「我就选程家,结果还是给我搞成程弟」):同名的不止这一个簇——代表簇 + 并进来的小组
+        // 都顶着旧名字(他日志「同名并组[程弟] 碎片 22 → 代表 16」)。改的是这个人:照片范围把同名簇的并进来,
+        // 界面上同名的簇一起换名、锚全搬(下面)、锁定表里的旧名字也换;以前只改代表簇,小组那份旧锚留在旧名字下
+        let sameName = cleanup.map { c in personNames.filter { $0.key != mi && $0.value == c }.map(\.key).sorted() } ?? []
+        var allRefs = Set(personRefs[mi] ?? [])
+        for c in sameName { allRefs.formUnion(personRefs[c] ?? []) }
+        let refs = allRefs.sorted()
         let refSet = Set(refs)
         // 批186:记锚用该簇**自己的**照片(nameScope)——3 (46) 上用了含合影的全量 personRefs,
         // 重合不到一半,锚没生效(用户把 8 张那组改名「程玉婷」,重新归组后仍是未命名);没有时才退回全量
         let coreRefs = nameScope[mi] ?? refs
         // 重命名=覆盖:先删该人身上的旧名标签再写新名,不能累积两个名字
         // (155 用户点名:第二次命名要覆盖第一次)
-        let oldName = personNames[mi] ?? ""
-        let cleanup = (!oldName.isEmpty && oldName != name) ? oldName : nil
         // 批193:改名离开旧名字时,「改名之后仍然顶着旧名字的别的组」不算残留——按它们的打标签范围(personRefs,含合影)算,
-        // 与命名 / 自动补标签用的是同一个集合(在主线程上先读出来)
-        let stillNamed = cleanup.map { c in
-            personRefs.filter { $0.key != mi && personNames[$0.key] == c }.map { Set($0.value) }
-        } ?? []
+        // 与命名 / 自动补标签用的是同一个集合(在主线程上先读出来)。批213:同名的簇是同一个人、一起改名,旧名字不再留给谁
+        let stillNamed: [Set<String>] = []
         let mergeInto = mergeTarget(name: name, member: mi)
         // 批195:别的有名人物现在归在哪些照片上(含合影;在主线程上先读出来)——用户说这一组是「name」,
         // 这些照片上别的名字(不是亲手指定的、也不在那些人物的组里)就是残留,一并撤
@@ -3082,11 +3085,22 @@ struct ClusterDetailView: View {
                 //(给几个组起同一个名字 = 它们是同一个人);改名时只去掉这个名字下属于本组的那一份
                 // 批193:改名时把这个组名下的锚(含并进来的小组那几份)一起搬到新名字(PeopleNaming.renamed)——
                 // 以前只给大组记一份新样本,改名后小组会散掉
-                if let cleanup { PeopleNaming.renameAnchor(from: cleanup, to: name, refs: coreRefs) }
+                if let cleanup {
+                    // 批213:锚按这个人的全部照片搬(同名的簇是同一个人,旧名字下属于他的锚都是他的)
+                    PeopleNaming.renameAnchor(from: cleanup, to: name, refs: refs)
+                    // 批213:锁定表里带着旧名字的照片(别的组里锁成「程弟 × X」的、锁了之后没跟上改名的)名字一起换;
+                    // 不换的话下一轮归组旧名字没有簇顶着,按锁定又立出一个「程弟」组
+                    let lockRenamed = try app.store.renamePeopleLock(from: cleanup, to: name)
+                    if lockRenamed > 0 {
+                        IndexingCoordinator.DiagLog.shared.event(
+                            "人物归组: 「\(cleanup)」改名「\(name)」,锁定表里 \(lockRenamed) 张照片的名字一起换")
+                    }
+                }
                 else { PeopleNaming.recordAnchor(name: name, refs: coreRefs) }
                 await MainActor.run {
                     applying = false
                     personNames[mi] = name
+                    for c in sameName { personNames[c] = name }
                     namingMember = nil
                     onConfirm?(group)
                     if let mergeInto {
@@ -3095,6 +3109,7 @@ struct ClusterDetailView: View {
                         stayForRegroup()
                     } else {
                         onNamed?(mi)
+                        for c in sameName { onNamed?(c) }
                         people.note(cleanup != nil
                                    ? "已把「\(cleanup)」改名为「\(name)」(\(refs.count) 张照片)"
                                    : "已给 \(refs.count) 张照片打上「\(name)」标签,搜索「\(name)」即可找到")

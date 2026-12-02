@@ -1118,6 +1118,15 @@ final class VectorStore {
         }
     } }
 
+    /// 改名时锁定里的旧名字一起换(批213):带着 `old` 的照片改成 `new`(「程弟 × X」→「程家 × X」)。返回换了几张
+    func renamePeopleLock(from old: String, to new: String) throws -> Int { try serialized {
+        guard let db, !old.isEmpty, !new.isEmpty, old != new else { return 0 }
+        let changed = PeopleLocking.renamed(locks: try peopleLocks(refs: nil), from: old, to: new)
+        guard !changed.isEmpty else { return 0 }
+        try setPeopleLocks(changed.map { (ref: $0.key, key: $0.value) })
+        return changed.count
+    } }
+
     /// 清掉全部锁定(清除全部人名标签时)
     func clearAllPeopleLocks() throws { try serialized {
         let stmt = try prepare("DELETE FROM people_lock")

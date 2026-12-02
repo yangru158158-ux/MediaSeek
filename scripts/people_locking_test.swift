@@ -115,8 +115,26 @@ enum PeopleLockingTest {
                && two.buckets.allSatisfy { !$0.refs.isEmpty },
                "两张锁在同一组、被模型分到不同的人 → 都放回「刚出生的球球」;腾空的组去掉")
 
+        // ---- ⑨ 改名(批213):锁定里带着旧名字的照片换成新名字 ----
+        // 用户 2026-12-02 10:34:「我就选程家,结果还是给我搞成程弟」——给人物改名时锁定表里的旧名字不换,
+        // 下一轮归组旧名字没有簇顶着,按锁定又立出一个旧名字的组
+        let cd = PeopleLocking.Key(names: ["程弟"], withOthers: false)
+        let renamed = PeopleLocking.renamed(
+            locks: ["P1": ab, "P2": a, "P3": PeopleLocking.Key(names: ["程弟", "杨如"], withOthers: false),
+                    "P4": PeopleLocking.Key(names: ["程弟"], withOthers: true), "P5": cd],
+            from: "程弟", to: "程家")
+        expect(renamed.count == 3
+               && renamed["P3"] == PeopleLocking.Key(names: ["程家", "杨如"], withOthers: false)
+               && renamed["P4"] == PeopleLocking.Key(names: ["程家"], withOthers: true)
+               && renamed["P5"] == PeopleLocking.Key(names: ["程家"], withOthers: false),
+               "改名:锁在「程弟 × 杨如」→「程家 × 杨如」、「程弟 与其他人」→「程家 与其他人」、「程弟」→「程家」;不带旧名字的不在结果里")
+        expect(PeopleLocking.renamed(locks: ["P1": ab], from: "程玉婷", to: "程玉婷").isEmpty
+               && PeopleLocking.renamed(locks: ["P1": ab], from: "", to: "程家").isEmpty
+               && PeopleLocking.renamed(locks: ["P1": a], from: "程弟", to: "程家").isEmpty,
+               "改名:新旧一样 / 旧名字为空 / 锁定里没有旧名字 → 什么都不动")
+
         if failed.isEmpty {
-            print("PASS: 认定后锁定 \(passed) 项断言全部通过(编码 / 放回原组 / 其他人有了名字 / 单人照不动 / 不是超集 / 单人照不进合影 / 名字没簇 / 没处理到 / 没锁定不动 / 两张同组)")
+            print("PASS: 认定后锁定 \(passed) 项断言全部通过(编码 / 放回原组 / 其他人有了名字 / 单人照不动 / 不是超集 / 单人照不进合影 / 名字没簇 / 没处理到 / 没锁定不动 / 两张同组 / 改名)")
         } else {
             print("FAIL: 认定后锁定 \(failed.count) 项失败(通过 \(passed))")
             for f in failed { print("  FAIL  \(f)") }

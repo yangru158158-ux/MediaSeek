@@ -197,6 +197,26 @@ enum PeopleNamingTest {
         expect(PeopleNaming.editDistance("程玉婷", "程玉停") == 1 && PeopleNaming.editDistance("", "ab") == 2
                && PeopleNaming.editDistance("abc", "abc") == 0, "编辑距离:替换 / 空串 / 相同")
 
+        // ---- 批213:给所选照片命名的名单(用户 2026-12-02 10:34 截图:「我就选程家,结果还是给我搞成程弟」) ----
+        // 以前:确认框里答「不是,就叫程家」之后,下一步又拿它跟人物比一遍,像「程弟」就按程弟算——他说了不算
+        let family: Set<String> = ["程弟", "程玉婷", "杨如"]
+        let asked = PeopleNaming.selectionTargets("程家", known: family, insisted: false)
+        expect(asked.targets.isEmpty && asked.ask == PeopleNaming.SelectionTargets.Ask(typed: "程家", suggestion: "程弟"),
+               "所选命名:新名字跟「程弟」只差一个字 → 先问(还不指定)")
+        let kept = PeopleNaming.selectionTargets("程家", known: family, insisted: true)
+        expect(kept.targets == ["程家"] && kept.ask == nil, "所选命名:他答「不是,就叫程家」→ 就要「程家」,不再按像的名字改")
+        let brandNew = PeopleNaming.selectionTargets("路飞", known: family, insisted: false)
+        expect(brandNew.targets == ["路飞"] && brandNew.ask == nil, "所选命名:跟谁都不像的新名字 → 不问,直接按新人物要")
+        let comboTypo = PeopleNaming.selectionTargets("程玉婷×杨乳", known: family, insisted: false)
+        expect(comboTypo.targets.isEmpty && comboTypo.ask == PeopleNaming.SelectionTargets.Ask(typed: "程玉婷×杨乳", suggestion: "程玉婷 × 杨如"),
+               "所选命名:合影名里有一个人名打错一个字 → 整串问「是不是指 程玉婷×杨如」")
+        let comboKept = PeopleNaming.selectionTargets("程玉婷×杨乳", known: family, insisted: true)
+        expect(comboKept.targets == ["程玉婷", "杨乳"] && comboKept.ask == nil, "所选命名:合影名里他坚持的新名字 → 照他要的")
+        let exactSel = PeopleNaming.selectionTargets("程弟", known: family, insisted: false)
+        expect(exactSel.targets == ["程弟"] && exactSel.ask == nil
+               && PeopleNaming.selectionTargets("   ", known: family, insisted: false).targets.isEmpty,
+               "所选命名:已经起过的人物原样要、不问;什么都没写 → 空")
+
         // ---- 批193:去锚 / 改名搬锚:按完整照片集合比对 ----
         // 以前按 60 个样本比对:大组(上千张)里夹着的小组锚(几张)一张都碰不到 → 改名时旧名字下删不干净,
         // 新名字下又只有大组自己的样本、小组盖不住 → 下一轮小组裂出来,名字丢了
