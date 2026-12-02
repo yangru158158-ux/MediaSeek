@@ -480,9 +480,25 @@ final class ModelManager: ObservableObject {
                     ModelLoadTiming.log("SigLIP文本", "搜索可用(文本塔就绪)", from: t0)
                 case "face":
                     let modelURL = dir.appendingPathComponent("Face.mlmodelc")
-                    face = try FaceEmbedder(modelURL: modelURL,
-                                            inputName: meta.input ?? "input.1",
-                                            outputName: meta.output ?? "embedding")
+                    let inputName = meta.input ?? "input.1"
+                    let outputName = meta.output ?? "embedding"
+                    // 批211(用户 2026-12-02「切换到资料库会卡」,3 (74) 看门狗:主线程卡顿 5700 毫秒,正好是下面这一行打开模型的时长):
+                    // FaceEmbedder.init 是同步的 MLModel(contentsOf:),以前在主线程上直接调,每次启动堵 5.5~6.3 秒,
+                    // 搜索页一可用用户就切资料库,撞个正着。挪到后台线程打开,主线程只接结果
+                    let loaded = await Task.detached(priority: .userInitiated) { () -> Result<FaceEmbedder, Error> in
+                        do {
+                            return .success(try FaceEmbedder(modelURL: modelURL, inputName: inputName, outputName: outputName))
+                        } catch {
+                            return .failure(error)
+                        }
+                    }.value
+                    switch loaded {
+                    case .failure(let error):
+                        setState(.failed(error.localizedDescription), for: slot)
+                        return
+                    case .success(let embedder):
+                        face = embedder
+                    }
                     markReady(.face, since: t0)
                     // 记录人脸模型指纹;IndexingCoordinator 同步前与库内已嵌指纹比对,
                     // 不一致即清空旧向量重嵌(如 mbf→r50 在线升级,旧嵌入空间不通用)。

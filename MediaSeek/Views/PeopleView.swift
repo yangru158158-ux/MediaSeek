@@ -3318,10 +3318,14 @@ struct ExcludedPhotosView: View {
                         PHAssetChangeRequest.deleteAssets(fetch as NSFastEnumeration)
                     }
                 }
-                for r in refs {
-                    try? app.store.removeEverythingForRef(r)
-                    try? app.store.unblockFacePhoto(r)
-                }
+                // 批211:库里的清理挪到后台(3 (74) 看门狗:删 3 张时主线程卡了 544 毫秒,就是这几条删除)
+                let store = app.store
+                await Task.detached(priority: .userInitiated) {
+                    for r in refs {
+                        try? store.removeEverythingForRef(r)
+                        try? store.unblockFacePhoto(r)
+                    }
+                }.value
                 await MainActor.run {
                     for r in refs { removeRow(r); selected.remove(r) }
                     busy = false
