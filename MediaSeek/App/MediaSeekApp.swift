@@ -73,11 +73,19 @@ final class AppModel: ObservableObject {
             .store(in: &bag)
     }
 
+    /// 批210(用户 2026-12-01 22:35「每次都喜欢退出」;他 23:52 前的 diag:两次「已排除照片 删除完成」之后 0.65 秒就是「人物归组页: 关闭」,
+    /// 中间没有「用户点「关闭」」):全局「完成 / 出错了」弹框挂在根视图上,人物归组弹层开着时它一出来,弹层就被系统收掉。
+    /// 人物归组页开着的时候,提示改写在归组页顶部那一条(不弹框);关着才弹全局框。两种都记一行 diag,下次能对上是哪一种
     func fail(_ error: Error) {
-        errorMessage = error.localizedDescription
+        let text = error.localizedDescription
+        IndexingCoordinator.DiagLog.shared.event("全局提示[出错了]: \(text.prefix(80))")
+        if people.panelVisible { people.note("出错了: \(text)", sticky: true); return }
+        errorMessage = text
     }
 
     func notify(_ message: String) {
+        IndexingCoordinator.DiagLog.shared.event("全局提示[完成]: \(message.prefix(80))")
+        if people.panelVisible { people.note(message, sticky: true); return }
         successMessage = message
     }
 

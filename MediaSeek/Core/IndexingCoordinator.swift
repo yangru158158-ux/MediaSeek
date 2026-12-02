@@ -65,6 +65,8 @@ final class IndexingCoordinator: ObservableObject {
         static let shared = DiagLog()
         private let lock = NSLock()
         private var ring: [String] = []
+        /// 批210:事件计数,每 100 条把最近 300 条另存一份小文件
+        private var tick = 0
         // 批117:落盘串行队列(防并发写覆盖/FIFO 保序)
         private let ioQueue = DispatchQueue(label: "mediaseek.diaglog.io")
         private let df: DateFormatter = {
@@ -77,11 +79,17 @@ final class IndexingCoordinator: ObservableObject {
         /// 路径只在这里算一次,免得各写一遍再走散
         static let logURL: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("diag.log")
+        /// 批210:最新约 60KB 的小日志——对话附件在约 64KB 处截断(他 2026-12-02 08:15 发来的 diag.log 只到前一晚 23:21,
+        /// 新装那版的记录全被截掉)。每 100 条把最近 300 条写到这里,发这个文件就能完整收到
+        static let recentURL: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("diag-最近.log")
         func event(_ msg: String) {
             let line = df.string(from: Date()) + " " + msg
             lock.lock()
             ring.append(line)
             if ring.count > 300 { ring.removeFirst(ring.count - 300) }
+            tick += 1
+            let recent = tick % 100 == 0 ? ring : nil
             lock.unlock()
             // 批81一修(验收):磁盘 I/O 移出调用线程——resign 热路径在主线程
             // 同步开文件/追加是给看门狗递刀,落盘全部转后台
@@ -106,7 +114,17 @@ final class IndexingCoordinator: ObservableObject {
                     // 用户报「归组页自己退出」时日志刚好被清空(2026-12-01 那份只剩 12:52 起的 6 分钟)。改成只留最新的 250KB
                     Self.trimLog(at: u)
                 }
+                if let recent { Self.writeRecent(recent) }
             }
+        }
+        /// 批210:最近 300 条写到 diag-最近.log(超过约 60KB 就从整行开始截掉最旧的,保证发得出去)
+        private static func writeRecent(_ lines: [String]) {
+            var text = lines.joined(separator: "\n")
+            if text.utf8.count > 60_000, let i = text.utf8.index(text.utf8.startIndex, offsetBy: text.utf8.count - 60_000),
+               let cut = text[i...].firstIndex(of: "\n") {
+                text = String(text[cut...].dropFirst())
+            }
+            try? text.data(using: .utf8)?.write(to: recentURL)
         }
         /// 只留日志最新的约 250KB(批199):从整行开始,被截断的半行丢掉;删掉的是最旧的
         private static func trimLog(at u: URL) {
