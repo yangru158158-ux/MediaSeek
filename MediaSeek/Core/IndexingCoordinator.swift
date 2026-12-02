@@ -120,9 +120,11 @@ final class IndexingCoordinator: ObservableObject {
         /// 批210:最近 300 条写到 diag-最近.log(超过约 60KB 就从整行开始截掉最旧的,保证发得出去)
         private static func writeRecent(_ lines: [String]) {
             var text = lines.joined(separator: "\n")
-            if text.utf8.count > 60_000, let i = text.utf8.index(text.utf8.startIndex, offsetBy: text.utf8.count - 60_000),
-               let cut = text[i...].firstIndex(of: "\n") {
-                text = String(text[cut...].dropFirst())
+            if text.utf8.count > 60_000 {
+                let i = text.utf8.index(text.utf8.startIndex, offsetBy: text.utf8.count - 60_000)
+                if let cut = text[i...].firstIndex(of: "\n") {
+                    text = String(text[cut...].dropFirst())
+                }
             }
             try? text.data(using: .utf8)?.write(to: recentURL)
         }
