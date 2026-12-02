@@ -102,6 +102,8 @@ final class PeopleModel: ObservableObject {
     var pendingReport: (names: Set<String>, moved: Int, before: Int)?
     /// 批202:用户刚认定过的人物(点名字并进去 / 命名后合并)——这一轮归组做完,把他的照片按归组出来的组锁定
     var pendingLockPersons: Set<String> = []
+    /// 批212:升级后第一次进归组页清掉的残留旧名字标签(那句话)——紧接着的自动归组做完时并进页面里的话,别被盖掉
+    var sweptNote: String?
     /// sticky = 不自动消失(操作结果要留到他看到;批200);普通状态句 6 秒后消失
     func note(_ text: String, sticky: Bool = false) {
         statusNote = text
@@ -821,6 +823,45 @@ struct PeoplePanel: View {
             "认定后锁定: 升级后第一次打开,已命名人物的照片按现在的组锁定 \(entries.count) 张")
     }
 
+    /// 批212:按「一张照片只留所在组的名字」清一遍残留(升级后第一次进归组页做一次;归组结束的那段清理同一规则)。
+    /// 单人组只留本人、合影组只留合影里那几个人;别的有名人物的名字标签(不是亲手指定的)都算残留。清完顶部报数
+    private func sweepStaleNameTags() {
+        let groups = m.groups
+        let names = m.personNames
+        let store = app.store
+        Task.detached(priority: .userInitiated) {
+            var keepers: [String: Set<String>] = [:]
+            for g in groups {
+                for n in Set(g.members.compactMap { names[$0] }.filter { !$0.isEmpty }) {
+                    keepers[n, default: []].formUnion(g.refs)
+                }
+            }
+            var report: [(name: String, count: Int)] = []
+            for n in Set(names.values).sorted() where !n.isEmpty {
+                let tagged = (try? store.refKeysWithUserTag(
+                    n, origins: [VectorStore.TagOrigin.auto, VectorStore.TagOrigin.name], includeLegacy: true)) ?? []
+                let stale = PeopleNaming.residualTagRefs(tag: n, taggedRefs: tagged, keepers: [keepers[n] ?? []])
+                guard !stale.isEmpty else { continue }
+                do {
+                    try store.deleteUserTag(n, refs: stale)
+                    report.append((n, stale.count))
+                } catch {
+                    IndexingCoordinator.DiagLog.shared.event("人物归组: 清「\(n)」的残留标签失败: \(error)")
+                }
+            }
+            let total = report.reduce(0) { $0 + $1.count }
+            await MainActor.run {
+                let shown = report.map { "「\($0.name)」\($0.count) 张" }.joined(separator: "、")
+                IndexingCoordinator.DiagLog.shared.event(
+                    "人物归组: 旧名字标签清扫——清掉 \(total) 张照片上的残留(\(shown));按「一张照片只留所在组的名字」")
+                guard total > 0 else { return }
+                let text = "清掉 \(total) 张照片上残留的旧名字标签(\(shown))"
+                m.sweptNote = text
+                m.note(text, sticky: true)
+            }
+        }
+    }
+
     /// 两组起了同一个名字:标签和锚都已记好,马上做一次增量归组(簇按锚整簇合并,补认只重算这两组的照片)
     private func mergeNow(_ from: Int, into target: Int) {
         // 批207:名字取来源簇(用户刚给它起的那个)——目标簇可能是没名字的、只是按锚算同一个人才被选成合并目标
@@ -1519,6 +1560,11 @@ struct PeoplePanel: View {
             UserDefaults.standard.set(true, forKey: "peopleLockV1")
             lockNamedNow()
         }
+        // 批212:升级后第一次进归组页,按「一张照片只留所在组的名字」把残留的旧名字标签清一遍并报数
+        if !UserDefaults.standard.bool(forKey: "peopleTagSweepV1") {
+            UserDefaults.standard.set(true, forKey: "peopleTagSweepV1")
+            sweepStaleNameTags()
+        }
         // 批193:旧快照(没有编号)给一个对不上任何缓存行的编号——旧缓存行不敢接着用(见 start() 里 cacheVer 处的说明),
         // 升级后第一次全量;之后每份快照都带编号
         m.runId = snap.runId ?? PeopleIncremental.legacyRunId
@@ -2046,7 +2092,9 @@ struct PeoplePanel: View {
                 // 批195(用户 2026-11-30 夜:「里面为什么还残留青青的名字,去不掉吗,都重新归组过还有残留」):
                 // 名字标签不再对得上归属的就撤——归组后自动补的(auto)、给整组命名时跟着打的(name),
                 // 照片已经不在这位人物的任何一个组里 → 删。用户亲手指定的(photo)永远不动;
-                // 这一版之前打的(没有来源记录)也不动,只由用户在组页面里「清掉旧名字标签」或给整组命名时清
+                // 批212(用户 2026-12-02「既然都是程玉婷标签就该覆盖原来旧标签」→「确认」):一张照片只留所在组的名字——
+                // 这一版之前打的(没有来源记录的)也算残留,一并撤;以前不碰它们,他 11-30 下午给青青命名时自动打上的
+                //「青青」标签就一直挂在程玉婷的单人组里(1,178 张里看不出哪几张)
                 var routedByName: [String: Set<String>] = [:]
                 for g in ordered {
                     for ci in g.members where persons.contains(ci) || virtualIds.contains(ci) {
@@ -2054,21 +2102,27 @@ struct PeoplePanel: View {
                     }
                 }
                 var staleRemoved = 0
+                var staleByName: [String: Int] = [:]
                 for n in Set(nameOf.values) {
-                    let tagged = (try? store.refKeysWithUserTag(n, origins: [VectorStore.TagOrigin.auto, VectorStore.TagOrigin.name])) ?? []
+                    let tagged = (try? store.refKeysWithUserTag(n, origins: [VectorStore.TagOrigin.auto, VectorStore.TagOrigin.name], includeLegacy: true)) ?? []
                     let stale = PeopleNaming.residualTagRefs(tag: n, taggedRefs: tagged, keepers: [routedByName[n] ?? []])
                     guard !stale.isEmpty else { continue }
                     do {
                         try store.deleteUserTag(n, refs: stale)
                         staleRemoved += stale.count
+                        staleByName[n, default: 0] += stale.count
                     } catch {
                         IndexingCoordinator.DiagLog.shared.event("人物归组: 撤「\(n)」的残留标签失败: \(error)")
                     }
                 }
                 if staleRemoved > 0 {
                     IndexingCoordinator.DiagLog.shared.event(
-                        "人物归组: 撤掉 \(staleRemoved) 个不再对得上归属的名字标签(归组后自动补的 / 给整组命名时打的)")
+                        "人物归组: 撤掉 \(staleRemoved) 个不再对得上归属的名字标签(归组后自动补的 / 给整组命名时打的 / 以前没记来源的旧标签)")
                 }
+                // 批212:清掉的残留也在页面里报数(他:「程玉婷相片那么多如何清除掉被标青青的标签,都看不清」);只记日志他看不到
+                let staleMsg: String? = staleRemoved > 0
+                    ? "清掉 \(staleRemoved) 张照片上残留的旧名字标签(\(staleByName.sorted { $0.key < $1.key }.map { "「\($0.key)」\($0.value) 张" }.joined(separator: "、")))"
+                    : nil
 
                 // 批182(用户 2026-11-30:「必须有数据支撑,你可以输出更多调试信息」):归组取证——只记录,不改任何结果。
                 // 三张表(脸 / 人 / 零脸)写进「文件」App → 智搜,diag 留「归组取证[…]」摘要行:有多少脸不在任何簇里
@@ -2209,9 +2263,14 @@ struct PeoplePanel: View {
                                : "合影补认:认出 \(statRecovered) 张进对应组合组,\(statOthers) 张带着同行人(没命名的 / 侧脸模糊认不出的)已归「与其他人」"
                         }
                         // 批197:人物归组页开着就写在页面里(不弹「完成」框打断勾选);关着才弹全局框
-                        if let msg, model.pendingReport == nil {   // 批200:有操作结果要报,汇总句不抢这一行
-                            if model.panelVisible { model.note(msg) } else { app.notify(msg) }
+                        // 批212:这一轮清掉的残留旧名字标签、进页时清扫的那句话并进来,不被补认汇总句盖掉
+                        if model.pendingReport == nil {   // 批200:有操作结果要报,汇总句不抢这一行
+                            let text = [model.sweptNote, msg, staleMsg].compactMap { $0 }.joined(separator: "\n")
+                            if !text.isEmpty {
+                                if model.panelVisible { model.note(text, sticky: model.sweptNote != nil || staleMsg != nil) } else { app.notify(text) }
+                            }
                         }
+                        model.sweptNote = nil
                         // 标签补写失败是要人再点一次的,仍然弹框
                         if tagSyncFails > 0 {
                             app.notify("⚠️ \(tagSyncFails) 位人物名字标签补写失败(文本模型未就绪/写库出错),重新点「开始归组」会自动重试")
@@ -2337,6 +2396,10 @@ struct ClusterDetailView: View {
     @State private var confirmMerge: (name: String, member: Int, target: Int)?
     /// 批193:没有名字的单人组,照片上却带着别的有名人物的名字标签(以前归组后自动补上去的残留)——让用户一键清掉
     @State private var staleTags: [String] = []
+    /// 批212:带残留的照片 → 残留的名字(角标用);点角标看的那一张、它上面的名字标签
+    @State private var staleByRef: [String: [String]] = [:]
+    @State private var staleInspectRef: String?
+    @State private var staleInspectTags: [(tag: String, origin: String?)] = []
     @State private var confirmClearStale = false
     /// 批196:命名弹窗这次是「给勾选的照片命名」而不是「给人物命名」
     @State private var namingSelection = false
@@ -2384,7 +2447,8 @@ struct ClusterDetailView: View {
                 // 批193:没名字的单人组带着别的有名人物的标签(诊所截图顶着「程玉婷」那种)——一键清掉
                 if !staleTags.isEmpty {
                     Button { confirmClearStale = true } label: {
-                        Label("清掉旧名字标签(\(staleTags.joined(separator: "、")))", systemImage: "tag.slash")
+                        // 批212:显示张数——他:「程玉婷相片那么多如何清除掉被标青青的标签,都看不清」
+                        Label("清掉 \(staleByRef.count) 张照片上残留的「\(staleTags.joined(separator: "、"))」", systemImage: "tag.slash")
                             .font(.footnote)
                     }
                     .padding(.horizontal, 2)
@@ -2578,7 +2642,21 @@ struct ClusterDetailView: View {
             Button("清掉「\(staleTags.joined(separator: "、"))」", role: .destructive) { clearStaleTags() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("这些照片带着\(staleTags.map { "「\($0)」" }.joined())的标签,但本组并不是\(staleTags.map { "「\($0)」" }.joined())本人——是以前归组后自动补上去的,搜索这些名字会搜到它们。清掉只删标签,照片和分组不动")
+            Text("这 \(staleByRef.count) 张照片带着\(staleTags.map { "「\($0)」" }.joined())的标签,但本组并不是\(staleTags.map { "「\($0)」" }.joined())本人——是以前归组后自动补上去的,搜索这些名字会搜到它们。清掉只删标签,照片和分组不动")
+        }
+        // 批212:点角标看这一张上的名字标签,可以单张删
+        .alert("这张照片上的名字标签", isPresented: Binding(
+            get: { staleInspectRef != nil }, set: { if !$0 { staleInspectRef = nil } })) {
+            ForEach(staleInspectRef.flatMap { staleByRef[$0] } ?? [], id: \.self) { t in
+                Button("删掉「\(t)」", role: .destructive) { deleteStaleOnInspected(t) }
+            }
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(staleInspectTags.isEmpty
+                 ? "这张照片上没有名字标签"
+                 : staleInspectTags.map { t in
+                     "「\(t.tag)」" + (t.origin == VectorStore.TagOrigin.photo ? "(你亲手指定的)" : "")
+                 }.joined(separator: "、"))
         }
 
         .sheet(item: $selectedHit) { hit in
@@ -2595,19 +2673,40 @@ struct ClusterDetailView: View {
         }
     }
 
-    /// 批193 / 195:单人组里找残留——照片带着别的有名人物的名字,却不是用户亲手在单张照片上指定的(来源 photo)。
-    /// 没名字的单人组:别的名字都是残留(这种组的照片里不会有有名的人物,路由保证);
-    /// 有名字的单人组:别的名字若真在里面,这一组就该是合影组 → 也不是认出来的,算残留
+    /// 批193 / 195 / 212:找残留——照片带着别的有名人物的名字,却不是用户亲手在单张照片上指定的(来源 photo)。
+    /// 批212 扩到所有组:一张照片只留所在组的名字,单人组只留本人、合影组只留合影里那几个人;别的名字都算残留
+    ///(亲手指定的照片本来就路由到亲手指定的组,不会出现在别人的单人组里)
     private func refreshStaleTags() {
         staleTags = []
-        if members.count == 1 {
-            let own = personNames[members[0]] ?? ""
-            let named = Set(personNames.values.filter { !$0.isEmpty && $0 != own })
-            let rows = (try? app.store.userTagsWithOrigin(forRefs: refs)) ?? [:]
-            var seen = Set<String>()
-            staleTags = rows.values.flatMap { $0 }
-                .filter { named.contains($0.tag) && $0.origin != VectorStore.TagOrigin.photo && seen.insert($0.tag).inserted }
+        staleByRef = [:]
+        let own = Set(members.compactMap { personNames[$0] }.filter { !$0.isEmpty })
+        let named = Set(personNames.values.filter { !$0.isEmpty })
+        let rows = (try? app.store.userTagsWithOrigin(forRefs: refs)) ?? [:]
+        for (r, list) in rows {
+            let stale = list.filter { named.contains($0.tag) && !own.contains($0.tag) && $0.origin != VectorStore.TagOrigin.photo }
                 .map { $0.tag }.sorted()
+            guard !stale.isEmpty else { continue }
+            staleByRef[r] = stale
+        }
+        staleTags = Array(Set(staleByRef.values.flatMap { $0 })).sorted()
+    }
+
+    /// 批212:点角标——看这一张上的名字标签(含来源),可以单张删掉残留
+    private func inspectStale(_ ref: String) {
+        let rows = (try? app.store.userTagsWithOrigin(forRefs: [ref])) ?? [:]
+        staleInspectTags = (rows[ref] ?? []).sorted { $0.tag < $1.tag }
+        staleInspectRef = ref
+    }
+
+    private func deleteStaleOnInspected(_ tag: String) {
+        guard let ref = staleInspectRef else { return }
+        do {
+            try app.store.deleteUserTag(tag, refs: [ref])
+            staleInspectRef = nil
+            people.note("已删掉这张照片上的「\(tag)」", sticky: true)
+            refreshStaleTags()
+        } catch {
+            app.fail(error)
         }
     }
 
@@ -2674,6 +2773,21 @@ struct ClusterDetailView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .swipeCellFrame(id: ref, space: "peopleGrid", enabled: selecting)
+        // 批212:带着别的名字的照片,右上角一个角标(写着那个名字);点它看这张上的标签
+        .overlay(alignment: .topTrailing) {
+            if let others = staleByRef[ref], let first = others.first {
+                Text(others.count > 1 ? "\(first)+\(others.count - 1)" : first)
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 110, alignment: .trailing)
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(.orange, in: Capsule())
+                    .foregroundStyle(.white)
+                    .padding(4)
+                    .onTapGesture { inspectStale(ref) }
+            }
+        }
         .overlay(alignment: .topLeading) {
             if selecting {
                 Image(systemName: selected.contains(ref) ? "checkmark.circle.fill" : "circle")
@@ -2743,12 +2857,15 @@ struct ClusterDetailView: View {
         }
     }
 
-    /// 清掉没名字的单人组照片上别的有名人物的标签(批193):只删标签,照片和分组不动,不用重新归组
+    /// 清掉这一组照片上别的名字的残留标签(批193 / 212):只删标签,照片和分组不动,不用重新归组
     private func clearStaleTags() {
         do {
-            for t in staleTags { try app.store.deleteUserTag(t, refs: refs) }
-            people.note("已清掉 \(refs.count) 张照片上的旧名字标签(\(staleTags.joined(separator: "、")))")
+            for t in staleTags {
+                try app.store.deleteUserTag(t, refs: staleByRef.filter { $0.value.contains(t) }.map(\.key))
+            }
+            people.note("已清掉 \(staleByRef.count) 张照片上的旧名字标签(\(staleTags.joined(separator: "、")))", sticky: true)
             staleTags = []
+            staleByRef = [:]
         } catch {
             app.fail(error)
         }
