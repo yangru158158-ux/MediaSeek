@@ -104,6 +104,8 @@ final class PeopleModel: ObservableObject {
     var pendingLockPersons: Set<String> = []
     /// 批212:升级后第一次进归组页清掉的残留旧名字标签(那句话)——紧接着的自动归组做完时并进页面里的话,别被盖掉
     var sweptNote: String?
+    /// 批214:上一轮没写完的名字标签正在后台补(进归组页触发)——别重复补
+    var tagSyncRetrying = false
     /// sticky = 不自动消失(操作结果要留到他看到;批200);普通状态句 6 秒后消失
     func note(_ text: String, sticky: Bool = false) {
         statusNote = text
@@ -265,6 +267,7 @@ struct PeoplePanel: View {
                 refreshFaceStats()
                 refreshBlockedCounts()
                 hydrateIfNeeded()
+                retryPendingTagSyncIfIdle()   // 批214:上一轮没写完的名字标签,进页补上(重复进页只补一次)
                 rerunAfterScanIfRequested()
             }
             // 批186:扫描期间收到的重算请求(剔除照片 / 恢复 / 命名要合并)在扫描结束时补跑
@@ -860,6 +863,56 @@ struct PeoplePanel: View {
                 m.note(text, sticky: true)
             }
         }
+    }
+
+    /// 批214:给已命名的人物补名字标签(归组做完时 / 上次没写完的)。等文本模型就绪在 addUserTag 里做;
+    /// 谁没写上记一行 diag(以前只数个数,分不清是模型没好还是写库出错)。返回没写上的人物数
+    private static func syncNameTags(_ pairs: [(name: String, refs: [String])], app: AppModel) async -> Int {
+        var fails = 0
+        for p in pairs {
+            do {
+                try await app.addUserTag(p.name, toRefs: p.refs, origin: VectorStore.TagOrigin.auto)
+            } catch {
+                fails += 1
+                IndexingCoordinator.DiagLog.shared.event("人物归组: 「\(p.name)」的名字标签没写上(\(p.refs.count) 张): \(error)")
+            }
+        }
+        return fails
+    }
+
+    /// 批214:上一轮归组做完时名字标签没写完的(文本模型当时没就绪 / 进程被掐),进归组页时自动补上,不用重新归组
+    ///(用户 2026-12-17 06:41 截图:「10 位人物名字标签补写失败…重新点「开始归组」会自动重试」——补标签不该让他重做一遍归组)
+    private func retryPendingTagSync() {
+        guard !m.tagSyncRetrying else { return }
+        var pairs: [(name: String, refs: [String])] = []
+        for (ci, name) in m.personNames {
+            guard !name.isEmpty, let refs = m.personRefs[ci], !refs.isEmpty else { continue }
+            pairs.append((name, refs))
+        }
+        guard !pairs.isEmpty else {
+            UserDefaults.standard.removeObject(forKey: "peopleTagSyncPending")
+            return
+        }
+        m.tagSyncRetrying = true
+        let app = app
+        Task.detached(priority: .utility) {
+            let fails = await Self.syncNameTags(pairs, app: app)
+            if fails == 0 { UserDefaults.standard.removeObject(forKey: "peopleTagSyncPending") }
+            await MainActor.run {
+                m.tagSyncRetrying = false
+                // 页面上正写着别的(比如一步操作的结果,批200)就不盖它
+                if fails == 0, m.statusNote.isEmpty { m.note("名字标签已核对补齐(\(pairs.count) 位人物)") }
+                IndexingCoordinator.DiagLog.shared.event(
+                    "人物归组: 进页补写名字标签——\(pairs.count - fails)/\(pairs.count) 位人物写上\(fails > 0 ? ",其余下次再补" : "")")
+            }
+        }
+    }
+
+    /// 批214:每次进归组页都问一遍——结果已经显示着的页面 hydrateIfNeeded 不会跑,只靠它的话
+    /// 要等下次重开 App 才补。归组正在跑的不插队(做完时它自己会补)
+    private func retryPendingTagSyncIfIdle() {
+        guard !m.scanning, UserDefaults.standard.bool(forKey: "peopleTagSyncPending") else { return }
+        retryPendingTagSync()
     }
 
     /// 两组起了同一个名字:标签和锚都已记好,马上做一次增量归组(簇按锚整簇合并,补认只重算这两组的照片)
@@ -1565,6 +1618,13 @@ struct PeoplePanel: View {
             UserDefaults.standard.set(true, forKey: "peopleTagSweepV1")
             sweepStaleNameTags()
         }
+        // 批214:上一轮归组做完时名字标签没写完的,进页时自动补上(等文本模型就绪),不用重新归组。
+        // 升级后第一次进页也补一遍:他 06:40 那次失败的 10 位人物没有记账(那时还没这笔记账),不补的话要等下次归组
+        if !UserDefaults.standard.bool(forKey: "peopleTagSync214V1") {
+            UserDefaults.standard.set(true, forKey: "peopleTagSync214V1")
+            UserDefaults.standard.set(true, forKey: "peopleTagSyncPending")
+        }
+        retryPendingTagSyncIfIdle()
         // 批193:旧快照(没有编号)给一个对不上任何缓存行的编号——旧缓存行不敢接着用(见 start() 里 cacheVer 处的说明),
         // 升级后第一次全量;之后每份快照都带编号
         m.runId = snap.runId ?? PeopleIncremental.legacyRunId
@@ -2198,17 +2258,17 @@ struct PeoplePanel: View {
 
                 // 第四十二批:已命名人物自动补标签——补认救回的新照片立即有
                 // 名字,重跑归组后搜双名立即对齐组员数,无需再手动重命名
-                // (已有同名标签的照片自动跳过,批量通道秒级)。放在快照落库
-                // 与记账清理**之前**:此段被杀则快照未存,重开面板提示重跑、
-                // 补标签必然重试;若放落库后,水化路径无补标签逻辑=静默丢单
-                // (验收 low)。gemma 未就绪/写库失败按人物计数,完成 toast 报告
-                var tagSyncFails = 0
+                // (已有同名标签的照片自动跳过,批量通道秒级)。
+                // 批214(用户 2026-12-17 06:41 截图:「10 位人物名字标签补写失败(文本模型未就绪/写库出错),重新点「开始归组」会自动重试」):
+                // 以前在这里直接写。人脸模型先于 Gemma 就绪(批157~161),刚启动就进归组页、做完时文本模型还没好 → 整批失败,
+                // 还要他重新归组一遍。现在先把结果存库、显示出来,再等文本模型就绪补写(结果出来之后,见下面 MainActor.run 之后);
+                // 没写完的先记一笔,下次进归组页自动补——以前「放在落库之前防丢单」的理由由这笔记账接住,被掐也不丢
+                var tagPairs: [(name: String, refs: [String])] = []
                 for (ci, name) in names {
-                    if let refs = refsOf[ci], !refs.isEmpty {
-                        do { try await app.addUserTag(name, toRefs: refs, origin: VectorStore.TagOrigin.auto) }
-                        catch { tagSyncFails += 1 }
-                    }
+                    if let refs = refsOf[ci], !refs.isEmpty { tagPairs.append((name, refs)) }
                 }
+                let tagSyncWanted = !tagPairs.isEmpty
+                if tagSyncWanted { UserDefaults.standard.set(true, forKey: "peopleTagSyncPending") }
 
                 // 批193:复用的那些行换上这一轮的编号与换算后的簇号(库里存的还是上一轮的编号、上一轮的簇号)——
                 // 做完的快照记的是这一轮的编号,下一轮只认这一轮的行;紧接着就存快照,中间被掐死也只是下一轮全量
@@ -2271,9 +2331,19 @@ struct PeoplePanel: View {
                             }
                         }
                         model.sweptNote = nil
-                        // 标签补写失败是要人再点一次的,仍然弹框
-                        if tagSyncFails > 0 {
-                            app.notify("⚠️ \(tagSyncFails) 位人物名字标签补写失败(文本模型未就绪/写库出错),重新点「开始归组」会自动重试")
+                    }
+                }
+                // 批214:结果已经显示出来了,现在补名字标签——addUserTag 里等文本模型就绪;
+                // 没写完的留着记账,下次进归组页自动补(retryPendingTagSync),不用重新归组
+                if tagSyncWanted {
+                    let tagFails = await Self.syncNameTags(tagPairs, app: app)
+                    if tagFails == 0 {
+                        UserDefaults.standard.removeObject(forKey: "peopleTagSyncPending")
+                    } else {
+                        IndexingCoordinator.DiagLog.shared.event(
+                            "人物归组: \(tagFails)/\(tagPairs.count) 位人物的名字标签没写上,下次进归组页自动补")
+                        await MainActor.run {
+                            app.notify("⚠️ \(tagFails) 位人物的名字标签还没写上(文本模型没就绪),下次进人物归组会自动补,不用重新归组")
                         }
                     }
                 }

@@ -636,6 +636,22 @@ final class ModelManager: ObservableObject {
         return true
     }
 
+    /// 批214:只等文本模型(Gemma)。名字标签的向量只靠它——归组结束的标签补写、给照片 / 人物打标签都走这里。
+    /// 人脸模型先于 Gemma 就绪(批157~161),刚启动就进人物归组页,归组做完时 Gemma 还没好:
+    /// 用户 2026-12-17 06:41 截图「10 位人物名字标签补写失败(文本模型未就绪/写库出错),重新点「开始归组」会自动重试」。
+    /// 加载失败 / 加载轮次已结束还没它 / 超时 → false(调用方按未就绪处理)。等的时候让出主线程,不卡界面
+    func waitTextReady(timeout: TimeInterval = 120) async -> Bool {
+        let start = Date()
+        while gemma == nil {
+            if Task.isCancelled { return false }
+            if case .failed = textState { return false }
+            if !loadPassRunning, textState != .loading { return false }
+            if Date().timeIntervalSince(start) > timeout { return false }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        return true
+    }
+
     /// 目录递归总字节数(旧模型包无 model_size 时的指纹兜底)
     nonisolated private static func directoryBytes(_ url: URL) -> Int {
         guard let en = FileManager.default.enumerator(

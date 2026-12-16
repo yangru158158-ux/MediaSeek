@@ -114,9 +114,10 @@ final class AppModel: ObservableObject {
     /// 已有同名标签则跳过,不重复建行。批195:这是用户在单张照片上亲手打的——来源记成 photo,
     /// 归组时以它为准(照片归到这个名字的人物 / 合影组),永远不当残留清
     func addUserTag(refKey: String, tag: String) async throws {
-        guard let gemma = models.gemma else { throw MSError("文本模型未就绪") }
         let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        // 批214:文本模型还没好就等它(最多 120 秒),不再立刻报「未就绪」——刚启动那十几秒打标签以前必失败
+        guard await models.waitTextReady(), let gemma = models.gemma else { throw MSError("文本模型未就绪") }
         if (try? store.userTags(forRefKey: refKey))?.contains(trimmed) != true {
             let vec = try await Task.detached(priority: .userInitiated) {
                 try gemma.embedDocument("person: \(trimmed)")
@@ -135,9 +136,10 @@ final class AppModel: ObservableObject {
     /// `origin`(批195):photo = 用户亲手指定了这几张(搜索页批量打标签、把一组命名成「A×B」)——已有的同名标签也升成 photo;
     /// name = 给整组命名时跟着打的;auto = 归组完成后自动补的。后两种只给新建的行记来源,不改动已有的
     func addUserTag(_ tag: String, toRefs refs: [String], origin: String) async throws {
-        guard let gemma = models.gemma else { throw MSError("文本模型未就绪") }
         let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !refs.isEmpty else { return }
+        // 批214:文本模型还没好就等它(最多 120 秒),不再立刻报「未就绪」(归组结束的补写、给所选命名都走这里)
+        guard await models.waitTextReady(), let gemma = models.gemma else { throw MSError("文本模型未就绪") }
         let vec = try await Task.detached(priority: .userInitiated) {
             try gemma.embedDocument("person: \(trimmed)")
         }.value
